@@ -11,8 +11,8 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
     ultra_fast_mode)
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
-from infrastructure.pipeline.ultra_fast import (_request_part, _valid_files,
-    should_ultra_fast)
+from infrastructure.pipeline.ultra_fast import (_maybe_seed_repair, _request_part,
+    _seed_accounts, _seed_gaps, _valid_files, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -111,6 +111,76 @@ class UltraFastReasoning(unittest.TestCase):
             model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
             _request_part(model, "prompt", {}, require_app=True)
             self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "high")
+
+
+class SeedAccounts(unittest.TestCase):
+    requirements = '''        Given: |-
+          verified accounts contains stack_user@example.com with Password123!.
+          Seed prerequisites (prepared before this scenario):
+          - verified accounts: {"stack_user": {"email": "stack_user@example.com", "password": "Password123!", "display_name": "Stack User", "reputation": 100, "verified": true}, "helpful_user": {"email": "helpful_user@example.com", "password": "Password123!", "display_name": "Helpful User", "reputation": 500, "verified": true}}
+          - tag catalog: {"tags": [{"name": "node.js"}]}
+'''
+
+    def test_extracts_every_declared_account(self):
+        accounts = _seed_accounts(self.requirements)
+        self.assertEqual([account["email"] for account in accounts],
+            ["helpful_user@example.com", "stack_user@example.com"])
+        stack = next(a for a in accounts if a["email"] == "stack_user@example.com")
+        self.assertEqual(stack["display_name"], "Stack User")
+        self.assertEqual(stack["password"], "Password123!")
+        self.assertEqual(stack["reputation"], 100)
+        self.assertTrue(stack["verified"])
+
+    def test_detects_missing_and_misnamed_accounts(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        source = root / "frontend/src"
+        source.mkdir(parents=True)
+        (source / "store.ts").write_text(
+            "const accounts = [{ email: 'stack_user@example.com', "
+            "display_name: 'Stack User' }];\n", encoding="utf-8")
+        gaps = _seed_gaps(root, _seed_accounts(self.requirements))
+        self.assertEqual([gap["email"] for gap in gaps], ["helpful_user@example.com"])
+        self.assertEqual(gaps[0]["reason"], "missing")
+        (source / "store.ts").write_text(
+            "const accounts = [{ email: 'stack_user@example.com', display_name: 'Stack User' }, "
+            "{ email: 'helpful_user@example.com', display_name: 'Helpful' }];\n",
+            encoding="utf-8")
+        gaps = _seed_gaps(root, _seed_accounts(self.requirements))
+        self.assertEqual([(gap["email"], gap["reason"]) for gap in gaps],
+            [("helpful_user@example.com", "display_name")])
+
+
+class SeedRepair(unittest.TestCase):
+    requirements = '''          - verified accounts: {"stack_user": {"email": "stack_user@example.com", "password": "Password123!", "display_name": "Stack User", "reputation": 100, "verified": true}, "helpful_user": {"email": "helpful_user@example.com", "password": "Password123!", "display_name": "Helpful User", "reputation": 500, "verified": true}}
+'''
+
+    def test_one_repair_call_restores_missing_accounts(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        source = root / "frontend/src"
+        source.mkdir(parents=True)
+        (source / "store.ts").write_text("const accounts = [];\n", encoding="utf-8")
+        arc = root / ".arc"
+        arc.mkdir()
+        accounts = _seed_accounts(self.requirements)
+        repaired = (
+            "const accounts = ["
+            "{ email: 'stack_user@example.com', password: 'Password123!', "
+            "display_name: 'Stack User', reputation: 100, verified: true },"
+            "{ email: 'helpful_user@example.com', password: 'Password123!', "
+            "display_name: 'Helpful User', reputation: 500, verified: true }];\n")
+        model = Mock()
+        model.generate_json.return_value = {"files": {"frontend/src/store.ts": repaired}}
+        with patch("infrastructure.pipeline.ultra_fast._build",
+                return_value={"returncode": 0, "output": ""}):
+            report = _maybe_seed_repair(model, self.requirements, root, arc, Mock(),
+                {"status": "GREEN"}, accounts)
+        self.assertEqual(report["seed_accounts"]["status"], "GREEN")
+        self.assertEqual(report["seed_accounts"]["gaps"], [])
+        self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "low")
 
 
 class DeterministicDDL(unittest.TestCase):

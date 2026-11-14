@@ -68,6 +68,11 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
+- seed_accounts may be supplied. Initialize every account on first load with its
+  exact email, password, display_name, reputation and verified flag. Never rename,
+  merge or omit an account, and sign in using those exact credentials.
+- The signed-in account control in the banner/header must expose the account's
+  display_name as its accessible name. Do not replace that name with the email.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
 - Return complete file contents, never diffs or placeholders. Keep files under
@@ -103,8 +108,20 @@ Pay particular attention to these cross-cutting rules:
   "Highlight {keyword}", are contracts: render one instance per matching record
   and interpolate that record's runtime value into the accessible name. Never
   render literal braces and never replace the template with a static alias.
+- Verify that every seed_accounts entry still exists with its exact email,
+  password, display_name, reputation and verified flag; restore any account that
+  was renamed, merged or dropped.
 - Preserve the exact role/name/heading rules from the task instructions for every
   control, region, dialog, status and page you add.
+"""
+
+SEED_REPAIR_SUFFIX = """
+
+SEED REPAIR: The application builds, but the accounts listed in
+missing_seed_accounts do not exist exactly as required. Add or correct them in the
+initial persisted state (for example SEED_ACCOUNTS). Use the literal email,
+password, display_name, reputation and verified values from seed_accounts, keep
+every existing account, and return complete contents of the files you change.
 """
 
 PHASED_SUFFIX = """
@@ -236,7 +253,7 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     if build["returncode"] == 0:
         return build
     payload = {"requirements_yaml": requirements_yaml, "file_contract": _contract(),
-        "existing_files": all_files,
+        "existing_files": all_files, "seed_accounts": _seed_accounts(requirements_yaml),
         "correction": {"error": build["output"][-16000:]}}
     try:
         files = _request_part(model, INSTRUCTIONS + REPAIR_SUFFIX, payload, require_app=False)
@@ -250,9 +267,10 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     return _build(output)
 
 
-def _compile_single(model, requirements, output, arc_dir, console):
+def _compile_single(model, requirements, output, arc_dir, console, accounts):
     """Try one file-map response; return (report, files) or (None, current_files)."""
-    payload = {"requirements_yaml": requirements, "file_contract": _contract()}
+    payload = {"requirements_yaml": requirements, "file_contract": _contract(),
+        "seed_accounts": accounts}
     try:
         files = _request_part(model, INSTRUCTIONS, payload, require_app=True)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -272,7 +290,8 @@ def _compile_single(model, requirements, output, arc_dir, console):
     return {"status": "GREEN", "mode": "single", "files": sorted(all_files)}, all_files
 
 
-def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing):
+def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
+        accounts):
     """Extend a small file map in 4-leaf groups, building each group."""
     chunks = _chunks(tree)
     total = len(chunks)
@@ -280,7 +299,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     completed, failed = [], []
     for part, leaf_ids in enumerate(chunks, 1):
         part_yaml = _part_yaml(root, nodes, leaf_ids)
-        payload = {"requirements_yaml": part_yaml, "file_contract": _contract()}
+        payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
+            "seed_accounts": accounts}
         if all_files:
             payload["existing_files"] = all_files
         prompt = INSTRUCTIONS + PHASED_SUFFIX.format(part=part, total=total)
@@ -325,6 +345,65 @@ def _required_placeholders(text):
     return sorted(names)
 
 
+_SEED_LINE = re.compile(r"^\s*-\s*([A-Za-z][\w /-]{0,60}):\s*(\{.*\})\s*$", re.M)
+
+
+def _seed_accounts(text):
+    """Collect every literal account declared in a seed-prerequisite block.
+
+    Requirements list accounts as one-line JSON, for example
+    ``- verified accounts: {"stack_user": {"email": ..., "display_name": ...}}``.
+    The model reliably invents or renames these unless the exact list travels
+    with the generation payload; omitted accounts make every scenario that signs
+    in as them time out.
+    """
+    accounts = {}
+    for match in _SEED_LINE.finditer(text):
+        if "account" not in match.group(1).lower():
+            continue
+        try:
+            value = json.loads(match.group(2))
+        except ValueError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        for entry in value.values():
+            if not isinstance(entry, dict) or not entry.get("email"):
+                continue
+            email = str(entry["email"])
+            account = accounts.setdefault(email, {"email": email})
+            for field in ("password", "display_name", "reputation", "verified"):
+                if field in entry and field not in account:
+                    account[field] = entry[field]
+            account.setdefault("password", "Password123!")
+            account.setdefault("display_name", email.split("@")[0].replace("_", " ").title())
+            account.setdefault("reputation", 100)
+            account.setdefault("verified", True)
+    return [accounts[email] for email in sorted(accounts)]
+
+
+def _seed_gaps(output, accounts):
+    """Return accounts missing from the generated sources or using a wrong name."""
+    if not accounts:
+        return []
+    root = output / "frontend/src"
+    if not root.is_dir():
+        return list(accounts)
+    source = "\n".join(read_source(path) for path in sorted(root.rglob("*"))
+        if path.is_file() and path.suffix in {".ts", ".tsx"})
+    gaps = []
+    for account in accounts:
+        position = source.find(account["email"])
+        if position < 0:
+            gaps.append({"email": account["email"], "reason": "missing"})
+            continue
+        window = source[max(0, position - 600):position + 600]
+        if account["display_name"] not in window:
+            gaps.append({"email": account["email"], "reason": "display_name",
+                "expected": account["display_name"]})
+    return gaps
+
+
 def _source_files(output):
     root = output / "frontend/src"
     if not root.is_dir():
@@ -339,7 +418,8 @@ def refine_application(model, requirements, output, arc_dir, console):
     existing = _source_files(output)
     payload = {"requirements_yaml": requirements, "existing_files": existing,
         "file_contract": _contract(),
-        "required_placeholders": _required_placeholders(requirements)}
+        "required_placeholders": _required_placeholders(requirements),
+        "seed_accounts": _seed_accounts(requirements)}
     try:
         files = _request_part(model, INSTRUCTIONS + REFINE_RULES, payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -373,6 +453,50 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
     return report
 
 
+def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts):
+    """Restore any declared account the generated application dropped or renamed."""
+    if not accounts or report.get("status") != "GREEN":
+        return report
+    gaps = _seed_gaps(output, accounts)
+    if not gaps:
+        report["seed_accounts"] = {"status": "COMPLETE", "count": len(accounts)}
+        save_json(arc_dir / "ultra_fast.json", report)
+        return report
+    console.show("Ultra-fast | Seed accounts incomplete",
+        f"{len(gaps)}/{len(accounts)} need repair: " + ", ".join(gap["email"] for gap in gaps[:8]))
+    existing = _source_files(output)
+    payload = {"requirements_yaml": requirements, "existing_files": existing,
+        "file_contract": _contract(), "seed_accounts": accounts,
+        "missing_seed_accounts": gaps}
+    try:
+        files = _request_part(model, INSTRUCTIONS + SEED_REPAIR_SUFFIX, payload,
+            require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,
+            "error": str(error)[:1000]}
+        save_json(arc_dir / "ultra_fast.json", report)
+        return report
+    _write(files, output)
+    build = _build(output)
+    if build["returncode"]:
+        for path, content in existing.items():
+            save_text(output / path, content)
+        for path in set(files) - set(existing):
+            (output / path).unlink(missing_ok=True)
+        _build(output)
+        report["seed_accounts"] = {"status": "REVERTED", "gaps": gaps,
+            "error": build["output"][-4000:]}
+        console.show("Ultra-fast | Seed repair reverted", build["output"][-2000:])
+    else:
+        remaining = _seed_gaps(output, accounts)
+        report["seed_accounts"] = {"status": "GREEN" if not remaining else "PARTIAL",
+            "gaps": remaining, "changed": sorted(files)}
+        console.show("Ultra-fast | Seed accounts repaired",
+            f"{len(gaps) - len(remaining)} corrected, {len(remaining)} remaining")
+    save_json(arc_dir / "ultra_fast.json", report)
+    return report
+
+
 def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: bool = False) -> dict:
     """Prefer one complete response; fall back to 4-leaf continuation groups."""
     source = input_dir / "requirements.yaml"
@@ -390,20 +514,26 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
     os.environ.setdefault("FAST_MODEL_TIMEOUT_SECONDS",
         os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "185"))
     model = TextModel()
+    accounts = _seed_accounts(requirements)
     single_char_limit = int(os.getenv("ULTRA_FAST_SINGLE_CHARS", "60000"))
     files = {}
     if len(requirements) <= single_char_limit:
-        report, files = _compile_single(model, requirements, output, arc_dir, console)
+        report, files = _compile_single(model, requirements, output, arc_dir, console, accounts)
         if report is not None:
-            return _maybe_refine(model, requirements, output, arc_dir, console, report,
+            report = _maybe_refine(model, requirements, output, arc_dir, console, report,
                 len(tree.leaves))
+            return _maybe_seed_repair(model, requirements, output, arc_dir, console,
+                report, accounts)
         console.show("Ultra-fast | Switching to 4-leaf continuation groups",
             "The single response either timed out or did not build. Existing files are preserved.")
     else:
         console.show("Ultra-fast | Large requirements; using 4-leaf continuation groups",
             f"{len(tree.leaves)} leaves, {len(requirements):,} characters")
-    report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, files)
-    return _maybe_refine(model, requirements, output, arc_dir, console, report, len(tree.leaves))
+    report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console,
+        files, accounts)
+    report = _maybe_refine(model, requirements, output, arc_dir, console, report,
+        len(tree.leaves))
+    return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)
 
 
 def should_ultra_fast(input_dir: Path) -> bool:
