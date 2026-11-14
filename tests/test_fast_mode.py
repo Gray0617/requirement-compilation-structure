@@ -11,7 +11,8 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
     ultra_fast_mode)
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
-from infrastructure.pipeline.ultra_fast import _valid_files, should_ultra_fast
+from infrastructure.pipeline.ultra_fast import (_request_part, _valid_files,
+    should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -87,6 +88,29 @@ class FastAgentTurnLimit(unittest.TestCase):
                 files, lambda: (_ for _ in ()).throw(ValueError(next(messages))),
                 10, Mock(), "Fast example")
         self.assertEqual(raised.exception.turns, 3)
+
+
+class UltraFastReasoning(unittest.TestCase):
+    def test_requests_disable_hidden_reasoning_by_default(self):
+        model = Mock()
+        model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
+        files = _request_part(model, "prompt", {}, require_app=True)
+        self.assertEqual(files, {"frontend/src/App.tsx": "x"})
+        arguments = model.generate_json.call_args.kwargs
+        self.assertEqual(arguments["reasoning"], "none")
+        self.assertEqual(arguments["temperature"], 0.0)
+
+    def test_environment_and_model_setting_can_restore_reasoning(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_REASONING": "low"}, clear=True):
+            model = Mock()
+            model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
+            _request_part(model, "prompt", {}, require_app=True)
+            self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "low")
+        with patch.dict(os.environ, {}, clear=True):
+            model = Mock(file_reasoning="high")
+            model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
+            _request_part(model, "prompt", {}, require_app=True)
+            self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "high")
 
 
 class DeterministicDDL(unittest.TestCase):

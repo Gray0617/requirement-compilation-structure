@@ -196,17 +196,36 @@ def _contract():
         "framework": "React 18 + TypeScript, no new dependencies"}
 
 
+def _reasoning(model):
+    """One-shot file maps do not need hidden reasoning.
+
+    Measured runs spent 31-51% of their output tokens on reasoning, billed at
+    the output rate, and every one of those tokens also delayed the response
+    toward the proxy's ~180 s ceiling. Keep the behaviour configurable because
+    accuracy-sensitive tasks may want it back.
+    """
+    supported = {"auto", "provider", "none", "low", "high", "max"}
+    configured = os.getenv("ULTRA_FAST_REASONING", "").strip().lower()
+    if configured in supported:
+        return configured
+    value = getattr(model, "file_reasoning", "none")
+    return value.strip().lower() if isinstance(value, str) and value.strip().lower() in supported else "none"
+
+
 def _request_part(model, prompt, payload, require_app):
     """Request one file map, retrying once on a malformed response."""
     response = None
+    reasoning = _reasoning(model)
     try:
-        response = model.generate_json(prompt, payload, temperature=0.0)
+        response = model.generate_json(prompt, payload, temperature=0.0,
+            reasoning=reasoning)
         return _valid_files(response, require_app=require_app)
     except RuntimeError:
         raise
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         payload["correction"] = {"error": str(error), "previous_response": response}
-        response = model.generate_json(prompt, payload, temperature=0.0)
+        response = model.generate_json(prompt, payload, temperature=0.0,
+            reasoning=reasoning)
         return _valid_files(response, require_app=require_app)
 
 
