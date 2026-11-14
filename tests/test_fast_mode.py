@@ -91,23 +91,23 @@ class FastAgentTurnLimit(unittest.TestCase):
 
 
 class UltraFastReasoning(unittest.TestCase):
-    def test_requests_disable_hidden_reasoning_by_default(self):
+    def test_requests_use_the_model_reasoning_by_default(self):
         model = Mock()
         model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
         files = _request_part(model, "prompt", {}, require_app=True)
         self.assertEqual(files, {"frontend/src/App.tsx": "x"})
         arguments = model.generate_json.call_args.kwargs
-        self.assertEqual(arguments["reasoning"], "none")
+        self.assertEqual(arguments["reasoning"], "low")
         self.assertEqual(arguments["temperature"], 0.0)
 
-    def test_environment_and_model_setting_can_restore_reasoning(self):
-        with patch.dict(os.environ, {"ULTRA_FAST_REASONING": "low"}, clear=True):
+    def test_environment_and_model_setting_can_override_reasoning(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_REASONING": "none"}, clear=True):
             model = Mock()
             model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
             _request_part(model, "prompt", {}, require_app=True)
-            self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "low")
+            self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "none")
         with patch.dict(os.environ, {}, clear=True):
-            model = Mock(file_reasoning="high")
+            model = Mock(reasoning="high")
             model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
             _request_part(model, "prompt", {}, require_app=True)
             self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "high")

@@ -197,19 +197,20 @@ def _contract():
 
 
 def _reasoning(model):
-    """One-shot file maps do not need hidden reasoning.
+    """Use the model's configured reasoning; the environment can override it.
 
-    Measured runs spent 31-51% of their output tokens on reasoning, billed at
-    the output rate, and every one of those tokens also delayed the response
-    toward the proxy's ~180 s ceiling. Keep the behaviour configurable because
-    accuracy-sensitive tasks may want it back.
+    Measured runs spent 31-51% of their output tokens on reasoning, but a
+    forced comparison on Full Keep dropped from 32/33 hidden tests with
+    reasoning enabled to 22/33 with it disabled. The saving is therefore
+    opt-in only: ULTRA_FAST_REASONING=none is available for tasks where a
+    generation-quality regression is acceptable.
     """
     supported = {"auto", "provider", "none", "low", "high", "max"}
     configured = os.getenv("ULTRA_FAST_REASONING", "").strip().lower()
     if configured in supported:
         return configured
-    value = getattr(model, "file_reasoning", "none")
-    return value.strip().lower() if isinstance(value, str) and value.strip().lower() in supported else "none"
+    value = getattr(model, "reasoning", "low")
+    return value.strip().lower() if isinstance(value, str) and value.strip().lower() in supported else "low"
 
 
 def _request_part(model, prompt, payload, require_app):
