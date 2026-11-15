@@ -69,11 +69,6 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
-- role_contracts lists exact accessible names the requirement assigns to
-  regions, statuses, dialogs and navigations. Render every one with that role and
-  aria-label on the page where the requirement places it. A heading or plain
-  visible text is not a substitute for a named region/status. Template labels
-  such as "Question {title}" or "Comment <body>" must interpolate each record.
 - seed_accounts may be supplied. Initialize every account on first load with its
   exact email, password, display_name, reputation and verified flag. Never rename,
   merge or omit an account, and sign in using those exact credentials.
@@ -114,14 +109,25 @@ Pay particular attention to these cross-cutting rules:
   "Highlight {keyword}", are contracts: render one instance per matching record
   and interpolate that record's runtime value into the accessible name. Never
   render literal braces and never replace the template with a static alias.
-- Audit role_contracts: every listed region, status, dialog and navigation must
-  exist with that exact role and aria-label on the page where the requirement
-  places it. Template labels must interpolate each record. Add every missing one.
 - Verify that every seed_accounts entry still exists with its exact email,
   password, display_name, reputation and verified flag; restore any account that
   was renamed, merged or dropped.
 - Preserve the exact role/name/heading rules from the task instructions for every
   control, region, dialog, status and page you add.
+"""
+
+ROLE_CONTRACT_RULE = """
+- role_contracts lists exact accessible names the requirement assigns to
+  regions, statuses, dialogs and navigations. Render every one with that role and
+  aria-label on the page where the requirement places it. A heading or plain
+  visible text is not a substitute for a named region/status. Template labels
+  such as "Question {title}" or "Comment <body>" must interpolate each record.
+"""
+
+ROLE_CONTRACT_REFINE_RULE = """
+- Audit role_contracts: every listed region, status, dialog and navigation must
+  exist with that exact role and aria-label on the page where the requirement
+  places it. Template labels must interpolate each record. Add every missing one.
 """
 
 SEED_REPAIR_SUFFIX = """
@@ -261,12 +267,14 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     build = _build(output)
     if build["returncode"] == 0:
         return build
+    contracts = _role_contracts(requirements_yaml) if role_contracts_enabled() else {}
     payload = {"requirements_yaml": requirements_yaml, "file_contract": _contract(),
         "existing_files": all_files, "seed_accounts": _seed_accounts(requirements_yaml),
-        "role_contracts": _role_contracts(requirements_yaml),
+        "role_contracts": contracts,
         "correction": {"error": build["output"][-16000:]}}
     try:
-        files = _request_part(model, INSTRUCTIONS + REPAIR_SUFFIX, payload, require_app=False)
+        files = _request_part(model, _instructions(contracts) + REPAIR_SUFFIX, payload,
+            require_app=False)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
         console.show(f"Ultra-fast | Repair failed for part {part}/{total}", str(error)[:1000])
         return build
@@ -282,7 +290,7 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     payload = {"requirements_yaml": requirements, "file_contract": _contract(),
         "seed_accounts": accounts, "role_contracts": contracts}
     try:
-        files = _request_part(model, INSTRUCTIONS, payload, require_app=True)
+        files = _request_part(model, _instructions(contracts), payload, require_app=True)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Single pass unavailable; switching to continuation groups",
             str(error)[:1000])
@@ -347,7 +355,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             "seed_accounts": accounts, "role_contracts": contracts}
         if all_files:
             payload["existing_files"] = all_files
-        prompt = INSTRUCTIONS + PHASED_SUFFIX.format(part=part, total=total)
+        prompt = _instructions(contracts) + PHASED_SUFFIX.format(part=part, total=total)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
         try:
@@ -502,6 +510,22 @@ def _role_contracts(text):
     return {role: sorted(labels) for role, labels in sorted(contracts.items())}
 
 
+def role_contracts_enabled() -> bool:
+    """Role-contract injection is opt-in: it helped StackOverflow but regressed
+    large monolithic tasks (12306, Ctrip, PrestaShop) in the v26 comparison."""
+    return os.getenv("ULTRA_FAST_ROLE_CONTRACTS", "0").strip().lower() not in {
+        "", "0", "false", "no", "off"}
+
+
+def _instructions(contracts):
+    return INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "")
+
+
+def _refine_prompt(contracts):
+    return (INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "") + REFINE_RULES
+        + (ROLE_CONTRACT_REFINE_RULE if contracts else ""))
+
+
 def _source_files(output):
     root = output / "frontend/src"
     if not root.is_dir():
@@ -514,13 +538,14 @@ def _source_files(output):
 def refine_application(model, requirements, output, arc_dir, console):
     """One completeness pass over a building application; keep the base on failure."""
     existing = _source_files(output)
+    contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     payload = {"requirements_yaml": requirements, "existing_files": existing,
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
-        "role_contracts": _role_contracts(requirements)}
+        "role_contracts": contracts}
     try:
-        files = _request_part(model, INSTRUCTIONS + REFINE_RULES, payload, require_app=False)
+        files = _request_part(model, _refine_prompt(contracts), payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
         return {"status": "SKIPPED", "error": str(error)[:1000]}
@@ -564,12 +589,12 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
     console.show("Ultra-fast | Seed accounts incomplete",
         f"{len(gaps)}/{len(accounts)} need repair: " + ", ".join(gap["email"] for gap in gaps[:8]))
     existing = _source_files(output)
+    contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     payload = {"requirements_yaml": requirements, "existing_files": existing,
         "file_contract": _contract(), "seed_accounts": accounts,
-        "role_contracts": _role_contracts(requirements),
-        "missing_seed_accounts": gaps}
+        "role_contracts": contracts, "missing_seed_accounts": gaps}
     try:
-        files = _request_part(model, INSTRUCTIONS + SEED_REPAIR_SUFFIX, payload,
+        files = _request_part(model, _instructions(contracts) + SEED_REPAIR_SUFFIX, payload,
             require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,
@@ -615,7 +640,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "185"))
     model = TextModel()
     accounts = _seed_accounts(requirements)
-    contracts = _role_contracts(requirements)
+    contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     single_char_limit = int(os.getenv("ULTRA_FAST_SINGLE_CHARS", "60000"))
     files = {}
     if len(requirements) <= single_char_limit:

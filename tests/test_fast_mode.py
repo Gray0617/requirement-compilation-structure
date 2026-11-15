@@ -13,7 +13,7 @@ from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.pipeline.ultra_fast import (_chunk_budget, _maybe_seed_repair,
     _request_part, _role_contracts, _seed_accounts, _seed_gaps, _split_group,
-    _valid_files, should_ultra_fast)
+    _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -200,6 +200,12 @@ class SeedRepair(unittest.TestCase):
 
 
 class RoleContracts(unittest.TestCase):
+    def test_injection_is_opt_in(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(role_contracts_enabled())
+        with patch.dict(os.environ, {"ULTRA_FAST_ROLE_CONTRACTS": "1"}, clear=True):
+            self.assertTrue(role_contracts_enabled())
+
     text = '''
       "Question feed"(role=region), "Answer count"(role=status),
       "Main navigation"(role=navigation), "Comments"(role=region),
