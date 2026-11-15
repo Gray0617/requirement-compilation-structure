@@ -68,6 +68,11 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
+- role_contracts lists exact accessible names the requirement assigns to
+  regions, statuses, dialogs and navigations. Render every one with that role and
+  aria-label on the page where the requirement places it. A heading or plain
+  visible text is not a substitute for a named region/status. Template labels
+  such as "Question {title}" or "Comment <body>" must interpolate each record.
 - seed_accounts may be supplied. Initialize every account on first load with its
   exact email, password, display_name, reputation and verified flag. Never rename,
   merge or omit an account, and sign in using those exact credentials.
@@ -108,6 +113,9 @@ Pay particular attention to these cross-cutting rules:
   "Highlight {keyword}", are contracts: render one instance per matching record
   and interpolate that record's runtime value into the accessible name. Never
   render literal braces and never replace the template with a static alias.
+- Audit role_contracts: every listed region, status, dialog and navigation must
+  exist with that exact role and aria-label on the page where the requirement
+  places it. Template labels must interpolate each record. Add every missing one.
 - Verify that every seed_accounts entry still exists with its exact email,
   password, display_name, reputation and verified flag; restore any account that
   was renamed, merged or dropped.
@@ -254,6 +262,7 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
         return build
     payload = {"requirements_yaml": requirements_yaml, "file_contract": _contract(),
         "existing_files": all_files, "seed_accounts": _seed_accounts(requirements_yaml),
+        "role_contracts": _role_contracts(requirements_yaml),
         "correction": {"error": build["output"][-16000:]}}
     try:
         files = _request_part(model, INSTRUCTIONS + REPAIR_SUFFIX, payload, require_app=False)
@@ -267,10 +276,10 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     return _build(output)
 
 
-def _compile_single(model, requirements, output, arc_dir, console, accounts):
+def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts):
     """Try one file-map response; return (report, files) or (None, current_files)."""
     payload = {"requirements_yaml": requirements, "file_contract": _contract(),
-        "seed_accounts": accounts}
+        "seed_accounts": accounts, "role_contracts": contracts}
     try:
         files = _request_part(model, INSTRUCTIONS, payload, require_app=True)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -291,7 +300,7 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts):
 
 
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
-        accounts):
+        accounts, contracts):
     """Extend a small file map in 4-leaf groups, building each group."""
     chunks = _chunks(tree)
     total = len(chunks)
@@ -300,7 +309,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     for part, leaf_ids in enumerate(chunks, 1):
         part_yaml = _part_yaml(root, nodes, leaf_ids)
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
-            "seed_accounts": accounts}
+            "seed_accounts": accounts, "role_contracts": contracts}
         if all_files:
             payload["existing_files"] = all_files
         prompt = INSTRUCTIONS + PHASED_SUFFIX.format(part=part, total=total)
@@ -308,11 +317,20 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         try:
             files = _request_part(model, prompt, payload, require_app=not all_files)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-            if all_files:
-                console.show(f"Ultra-fast | Part {part}/{total} unavailable; keeping partial app",
-                    str(error)[:1000])
-                break
-            raise
+            # The proxy sits close to its response-size/timeout ceiling, so a
+            # single slow response is often transient. Retry the same group once
+            # before giving up on the remaining requirements.
+            console.show(f"Ultra-fast | Part {part}/{total} failed; retrying once",
+                str(error)[:1000])
+            try:
+                files = _request_part(model, prompt, payload, require_app=not all_files)
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as retry:
+                if all_files:
+                    console.show(
+                        f"Ultra-fast | Part {part}/{total} unavailable; keeping partial app",
+                        str(retry)[:1000])
+                    break
+                raise
         _write(files, output)
         all_files.update(files)
         completed.append(part)
@@ -424,6 +442,23 @@ def _seed_gaps(output, accounts):
     return gaps
 
 
+_ROLE_CONTRACT_RE = re.compile(r'"([^"]{1,160})"\s*\(\s*role\s*=\s*([a-zA-Z]+)\s*\)')
+_CONTRACT_ROLES = {"region", "status", "dialog", "navigation", "tablist",
+    "radiogroup", "combobox", "textbox", "searchbox", "alert"}
+
+
+def _role_contracts(text):
+    """Collect exact accessible names the requirement assigns to explicit roles."""
+    contracts = {}
+    for label, role in _ROLE_CONTRACT_RE.findall(text):
+        role = role.lower()
+        label = " ".join(label.split())
+        if role not in _CONTRACT_ROLES or not label:
+            continue
+        contracts.setdefault(role, set()).add(label)
+    return {role: sorted(labels) for role, labels in sorted(contracts.items())}
+
+
 def _source_files(output):
     root = output / "frontend/src"
     if not root.is_dir():
@@ -439,7 +474,8 @@ def refine_application(model, requirements, output, arc_dir, console):
     payload = {"requirements_yaml": requirements, "existing_files": existing,
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
-        "seed_accounts": _seed_accounts(requirements)}
+        "seed_accounts": _seed_accounts(requirements),
+        "role_contracts": _role_contracts(requirements)}
     try:
         files = _request_part(model, INSTRUCTIONS + REFINE_RULES, payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -487,6 +523,7 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
     existing = _source_files(output)
     payload = {"requirements_yaml": requirements, "existing_files": existing,
         "file_contract": _contract(), "seed_accounts": accounts,
+        "role_contracts": _role_contracts(requirements),
         "missing_seed_accounts": gaps}
     try:
         files = _request_part(model, INSTRUCTIONS + SEED_REPAIR_SUFFIX, payload,
@@ -535,10 +572,12 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "185"))
     model = TextModel()
     accounts = _seed_accounts(requirements)
+    contracts = _role_contracts(requirements)
     single_char_limit = int(os.getenv("ULTRA_FAST_SINGLE_CHARS", "60000"))
     files = {}
     if len(requirements) <= single_char_limit:
-        report, files = _compile_single(model, requirements, output, arc_dir, console, accounts)
+        report, files = _compile_single(model, requirements, output, arc_dir, console,
+            accounts, contracts)
         if report is not None:
             report = _maybe_refine(model, requirements, output, arc_dir, console, report,
                 len(tree.leaves))
@@ -550,7 +589,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         console.show("Ultra-fast | Large requirements; using 4-leaf continuation groups",
             f"{len(tree.leaves)} leaves, {len(requirements):,} characters")
     report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console,
-        files, accounts)
+        files, accounts, contracts)
     report = _maybe_refine(model, requirements, output, arc_dir, console, report,
         len(tree.leaves))
     return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)

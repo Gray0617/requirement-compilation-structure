@@ -12,7 +12,7 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.pipeline.ultra_fast import (_maybe_seed_repair, _request_part,
-    _seed_accounts, _seed_gaps, _valid_files, should_ultra_fast)
+    _role_contracts, _seed_accounts, _seed_gaps, _valid_files, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -196,6 +196,24 @@ class SeedRepair(unittest.TestCase):
         self.assertEqual(report["seed_accounts"]["status"], "GREEN")
         self.assertEqual(report["seed_accounts"]["gaps"], [])
         self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "low")
+
+
+class RoleContracts(unittest.TestCase):
+    text = '''
+      "Question feed"(role=region), "Answer count"(role=status),
+      "Main navigation"(role=navigation), "Comments"(role=region),
+      "Email"(role=textbox), "Question {title}"(role=region),
+      "Additional
+       information"(role=region)
+    '''
+
+    def test_extracts_normalized_structural_contracts(self):
+        contracts = _role_contracts(self.text)
+        self.assertEqual(contracts["region"],
+            ["Additional information", "Comments", "Question feed", "Question {title}"])
+        self.assertEqual(contracts["status"], ["Answer count"])
+        self.assertEqual(contracts["navigation"], ["Main navigation"])
+        self.assertEqual(contracts["textbox"], ["Email"])
 
 
 class DeterministicDDL(unittest.TestCase):
