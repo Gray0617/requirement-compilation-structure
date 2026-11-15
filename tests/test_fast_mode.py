@@ -11,8 +11,9 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
     ultra_fast_mode)
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
-from infrastructure.pipeline.ultra_fast import (_maybe_seed_repair, _request_part,
-    _role_contracts, _seed_accounts, _seed_gaps, _valid_files, should_ultra_fast)
+from infrastructure.pipeline.ultra_fast import (_chunk_budget, _maybe_seed_repair,
+    _request_part, _role_contracts, _seed_accounts, _seed_gaps, _split_group,
+    _valid_files, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -214,6 +215,20 @@ class RoleContracts(unittest.TestCase):
         self.assertEqual(contracts["status"], ["Answer count"])
         self.assertEqual(contracts["navigation"], ["Main navigation"])
         self.assertEqual(contracts["textbox"], ["Email"])
+
+
+class AdaptiveGroups(unittest.TestCase):
+    def test_failed_groups_split_in_document_order(self):
+        self.assertEqual(_split_group(["a", "b", "c", "d"]), [["a", "b"], ["c", "d"]])
+        self.assertEqual(_split_group(["a", "b"]), [["a"], ["b"]])
+        self.assertEqual(_split_group(["a"]), [])
+
+    def test_default_budget_is_generous(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_chunk_budget(), (30, 3000))
+        with patch.dict(os.environ, {"ULTRA_FAST_MAX_ATTEMPTS": "10",
+                "ULTRA_FAST_TIME_BUDGET_SECONDS": "600"}, clear=True):
+            self.assertEqual(_chunk_budget(), (10, 600))
 
 
 class DeterministicDDL(unittest.TestCase):

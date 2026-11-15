@@ -10,6 +10,7 @@ extends the files produced by the previous group and is built independently.
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import yaml
@@ -299,49 +300,91 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     return {"status": "GREEN", "mode": "single", "files": sorted(all_files)}, all_files
 
 
+def _split_group(leaf_ids):
+    """Split one failed group in document order; a single leaf cannot split."""
+    if len(leaf_ids) <= 1:
+        return []
+    middle = len(leaf_ids) // 2
+    return [leaf_ids[:middle], leaf_ids[middle:]]
+
+
+def _chunk_budget():
+    """Return (model attempts, wall seconds) for one chunked generation."""
+    def number(name, default):
+        try:
+            return max(1, int(os.getenv(name, str(default)) or default))
+        except ValueError:
+            return default
+    return (number("ULTRA_FAST_MAX_ATTEMPTS", 30),
+        number("ULTRA_FAST_TIME_BUDGET_SECONDS", 3000))
+
+
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
         accounts, contracts):
-    """Extend a small file map in 4-leaf groups, building each group."""
-    chunks = _chunks(tree)
-    total = len(chunks)
+    """Extend a small file map in leaf groups, splitting groups that fail upstream."""
+    queue = list(_chunks(tree))
+    initial_total = len(queue)
+    max_attempts, time_budget = _chunk_budget()
+    deadline = time.monotonic() + time_budget
     all_files = dict(existing)
     completed, failed = [], []
-    for part, leaf_ids in enumerate(chunks, 1):
+    part, attempts = 0, 0
+    while queue:
+        if attempts >= max_attempts:
+            console.show("Ultra-fast | Attempt budget reached",
+                f"{attempts}/{max_attempts} requests; keeping the partial application.")
+            break
+        if time.monotonic() >= deadline:
+            console.show("Ultra-fast | Time budget reached",
+                "Stopping chunk generation and keeping the partial application.")
+            break
+        leaf_ids = queue.pop(0)
+        part += 1
+        attempts += 1
+        total = max(initial_total, part + len(queue))
         part_yaml = _part_yaml(root, nodes, leaf_ids)
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": contracts}
         if all_files:
             payload["existing_files"] = all_files
         prompt = INSTRUCTIONS + PHASED_SUFFIX.format(part=part, total=total)
-        console.show(f"Ultra-fast | Part {part}/{total}", ", ".join(leaf_ids))
+        console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
+            ", ".join(leaf_ids))
         try:
             files = _request_part(model, prompt, payload, require_app=not all_files)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-            # The proxy sits close to its response-size/timeout ceiling, so a
-            # single slow response is often transient. Retry the same group once
-            # before giving up on the remaining requirements.
+            # A slow response near the proxy ceiling is often transient; retry
+            # the same group once before splitting it.
             console.show(f"Ultra-fast | Part {part}/{total} failed; retrying once",
                 str(error)[:1000])
             try:
                 files = _request_part(model, prompt, payload, require_app=not all_files)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as retry:
-                if all_files:
+                smaller = _split_group(leaf_ids)
+                if smaller:
+                    # Keep the remaining requirements: two halves are usually
+                    # small enough to fit the proxy limit when four leaves are not.
+                    queue = smaller + queue
                     console.show(
-                        f"Ultra-fast | Part {part}/{total} unavailable; keeping partial app",
-                        str(retry)[:1000])
-                    break
-                raise
+                        f"Ultra-fast | Part {part}/{total} split into "
+                        f"{len(smaller)} smaller groups", str(retry)[:1000])
+                    continue
+                failed.append(leaf_ids)
+                console.show(f"Ultra-fast | Part {part}/{total} skipped after "
+                    "upstream failure", str(retry)[:1000])
+                continue
         _write(files, output)
         all_files.update(files)
-        completed.append(part)
+        completed.append(leaf_ids)
         console.show(f"Ultra-fast | Generated {len(files)} files in part {part}/{total}",
             "\n".join(sorted(files)))
         build = _repair(model, output, arc_dir, all_files, part_yaml, part, total, console)
         if build["returncode"]:
-            failed.append(part)
+            failed.append(leaf_ids)
         save_json(arc_dir / "ultra_fast.json", {"status": "PARTIAL" if failed else "RUNNING",
             "mode": "chunked", "parts": completed, "failed_parts": failed,
-            "part": part, "total": total, "files": sorted(all_files),
+            "part": part, "total": total, "attempts": attempts,
+            "files": sorted(all_files),
             "failure": None if not build["returncode"] else build["output"][-8000:]})
     final = _build(output)
     if final["returncode"]:
