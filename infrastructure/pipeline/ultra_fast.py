@@ -327,6 +327,13 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             "failure": None if not build["returncode"] else build["output"][-8000:]})
     final = _build(output)
     if final["returncode"]:
+        # A chunk-local repair can miss an error introduced by a later chunk.
+        # Give the complete application one final repair before failing the pass.
+        console.show("Ultra-fast | Final build failed; attempting one repair",
+            final["output"][-4000:])
+        final = _repair(model, output, arc_dir, all_files, requirements,
+            total, total, console)
+    if final["returncode"]:
         raise ValueError("Ultra-fast generation did not produce a building application")
     report = {"status": "GREEN", "mode": "chunked", "parts": completed,
         "failed_parts": failed, "total_parts": total, "files": sorted(all_files)}
@@ -383,7 +390,14 @@ def _seed_accounts(text):
 
 
 def _seed_gaps(output, accounts):
-    """Return accounts missing from the generated sources or using a wrong name."""
+    """Return accounts missing from the generated sources or using a wrong name.
+
+    Applications often store a compact list of email locals and build addresses
+    with a template such as ``${local}@example.com``. Literal-email matching would
+    report every such account as missing, so accept a local part that appears as
+    a string literal. Display names and passwords must still appear literally
+    somewhere in the sources.
+    """
     if not accounts:
         return []
     root = output / "frontend/src"
@@ -391,16 +405,22 @@ def _seed_gaps(output, accounts):
         return list(accounts)
     source = "\n".join(read_source(path) for path in sorted(root.rglob("*"))
         if path.is_file() and path.suffix in {".ts", ".tsx"})
+    literals = {first or second for first, second in
+        re.findall(r"'([^'\n]*)'|\"([^\"\n]*)\"", source)}
     gaps = []
     for account in accounts:
-        position = source.find(account["email"])
-        if position < 0:
-            gaps.append({"email": account["email"], "reason": "missing"})
+        email = account["email"]
+        local, _, domain = email.partition("@")
+        present = email in source or (local in literals and f"@{domain}" in source)
+        if not present:
+            gaps.append({"email": email, "reason": "missing"})
             continue
-        window = source[max(0, position - 600):position + 600]
-        if account["display_name"] not in window:
-            gaps.append({"email": account["email"], "reason": "display_name",
+        if account["display_name"] not in literals:
+            gaps.append({"email": email, "reason": "display_name",
                 "expected": account["display_name"]})
+        elif account["password"] not in literals:
+            gaps.append({"email": email, "reason": "password",
+                "expected": account["password"]})
     return gaps
 
 

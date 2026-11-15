@@ -138,18 +138,33 @@ class SeedAccounts(unittest.TestCase):
         source = root / "frontend/src"
         source.mkdir(parents=True)
         (source / "store.ts").write_text(
-            "const accounts = [{ email: 'stack_user@example.com', "
+            "const accounts = [{ email: 'stack_user@example.com', password: 'Password123!', "
             "display_name: 'Stack User' }];\n", encoding="utf-8")
         gaps = _seed_gaps(root, _seed_accounts(self.requirements))
         self.assertEqual([gap["email"] for gap in gaps], ["helpful_user@example.com"])
         self.assertEqual(gaps[0]["reason"], "missing")
         (source / "store.ts").write_text(
-            "const accounts = [{ email: 'stack_user@example.com', display_name: 'Stack User' }, "
-            "{ email: 'helpful_user@example.com', display_name: 'Helpful' }];\n",
-            encoding="utf-8")
+            "const accounts = [{ email: 'stack_user@example.com', password: 'Password123!', "
+            "display_name: 'Stack User' }, "
+            "{ email: 'helpful_user@example.com', password: 'Password123!', "
+            "display_name: 'Helpful' }];\n", encoding="utf-8")
         gaps = _seed_gaps(root, _seed_accounts(self.requirements))
         self.assertEqual([(gap["email"], gap["reason"]) for gap in gaps],
             [("helpful_user@example.com", "display_name")])
+
+    def test_accepts_locals_expanded_with_an_address_template(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        source = root / "frontend/src"
+        source.mkdir(parents=True)
+        (source / "store.ts").write_text(
+            "const locals = ['stack_user', 'helpful_user'];\n"
+            "const email = `${local}@example.com`;\n"
+            "const password = 'Password123!';\n"
+            "const display = local === 'helpful_user' ? 'Helpful User' : 'Stack User';\n",
+            encoding="utf-8")
+        self.assertEqual(_seed_gaps(root, _seed_accounts(self.requirements)), [])
 
 
 class SeedRepair(unittest.TestCase):
