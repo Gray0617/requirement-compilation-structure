@@ -58,6 +58,12 @@ This is a self-contained web application. Follow these rules:
 - Use the exact role the requirement states. Do not substitute link for button,
   button for link, navigation for a labelled sidebar, or a generic div for a
   dialog/region/status.
+- Header/account menus: every menu entry that navigates to a page (for example
+  "Personal center", "Orders") must be a link rendered as <a href="...">
+  (role=link) inside a container with role="menu". Tests open these destinations
+  with getByRole('link', { name }); a <button> or role="menuitem" element does
+  not match. Render only non-navigating commands (for example "Log out") as
+  buttons.
 - Keep each role+accessible-name pair unique on a page unless the requirement
   explicitly repeats it in a list, table or item row. In particular, do not repeat
   a navigation link/button in the page body or breadcrumb with the same name:
