@@ -341,16 +341,26 @@ def _chunk_budget():
         number("ULTRA_FAST_TIME_BUDGET_SECONDS", 3000))
 
 
+def _failure_budget():
+    """Consecutive upstream failures before generation stops and keeps the app."""
+    try:
+        return max(1, int(os.getenv("ULTRA_FAST_MAX_FAILURES", "3") or 3))
+    except ValueError:
+        return 3
+
+
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
         accounts, contracts):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     queue = list(_chunks(tree))
     initial_total = len(queue)
     max_attempts, time_budget = _chunk_budget()
+    max_failures = _failure_budget()
     deadline = time.monotonic() + time_budget
     all_files = dict(existing)
     completed, failed = [], []
-    part, attempts = 0, 0
+    part, attempts, failures = 0, 0, 0
+    aborted = False
     while queue:
         if attempts >= max_attempts:
             console.show("Ultra-fast | Attempt budget reached",
@@ -390,10 +400,22 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                     console.show(
                         f"Ultra-fast | Part {part}/{total} split into "
                         f"{len(smaller)} smaller groups", str(retry)[:1000])
+                    failures += 1
+                    if failures >= max_failures:
+                        aborted = True
+                        console.show("Ultra-fast | Upstream failure budget reached",
+                            f"{failures} consecutive failures; keeping the partial application.")
+                        break
                     continue
                 failed.append(leaf_ids)
                 console.show(f"Ultra-fast | Part {part}/{total} skipped after "
                     "upstream failure", str(retry)[:1000])
+                failures += 1
+                if failures >= max_failures:
+                    aborted = True
+                    console.show("Ultra-fast | Upstream failure budget reached",
+                        f"{failures} consecutive failures; keeping the partial application.")
+                    break
                 continue
         if _shell_rewrite(files, bool(all_files)):
             console.show(f"Ultra-fast | Part {part}/{total} rewrote the application shell",
@@ -417,6 +439,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 continue
         _write(files, output)
         all_files.update(files)
+        failures = 0
         completed.append(leaf_ids)
         console.show(f"Ultra-fast | Generated {len(files)} files in part {part}/{total}",
             "\n".join(sorted(files)))
@@ -425,7 +448,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             failed.append(leaf_ids)
         save_json(arc_dir / "ultra_fast.json", {"status": "PARTIAL" if failed else "RUNNING",
             "mode": "chunked", "parts": completed, "failed_parts": failed,
-            "part": part, "total": total, "attempts": attempts,
+            "part": part, "total": total, "attempts": attempts, "aborted": aborted,
             "files": sorted(all_files),
             "failure": None if not build["returncode"] else build["output"][-8000:]})
     final = _build(output)
@@ -439,7 +462,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     if final["returncode"]:
         raise ValueError("Ultra-fast generation did not produce a building application")
     report = {"status": "GREEN", "mode": "chunked", "parts": completed,
-        "failed_parts": failed, "total_parts": total, "files": sorted(all_files)}
+        "failed_parts": failed, "total_parts": total, "aborted": aborted,
+        "files": sorted(all_files)}
     save_json(arc_dir / "ultra_fast.json", report)
     return report
 
@@ -604,6 +628,10 @@ def refine_application(model, requirements, output, arc_dir, console):
 
 
 def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_count):
+    if report.get("aborted"):
+        report["refine"] = {"status": "SKIPPED", "reason": "upstream failures"}
+        save_json(arc_dir / "ultra_fast.json", report)
+        return report
     enabled = os.getenv("ULTRA_FAST_REFINE", "1").strip().lower() not in {"0", "false", "no", "off"}
     if not enabled or leaf_count <= 8 or report.get("status") != "GREEN":
         return report

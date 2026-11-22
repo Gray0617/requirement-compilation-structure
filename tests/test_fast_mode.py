@@ -11,7 +11,7 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
     ultra_fast_mode)
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
-from infrastructure.pipeline.ultra_fast import (_chunk_budget, _maybe_seed_repair,
+from infrastructure.pipeline.ultra_fast import (_chunk_budget, _failure_budget, _maybe_seed_repair,
     _request_part, _role_contracts, _seed_accounts, _seed_gaps, _shell_rewrite,
     _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
@@ -251,6 +251,16 @@ class AdaptiveGroups(unittest.TestCase):
         with patch.dict(os.environ, {"ULTRA_FAST_MAX_ATTEMPTS": "10",
                 "ULTRA_FAST_TIME_BUDGET_SECONDS": "600"}, clear=True):
             self.assertEqual(_chunk_budget(), (10, 600))
+
+
+class FailureBudget(unittest.TestCase):
+    def test_consecutive_failure_budget(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_failure_budget(), 3)
+        with patch.dict(os.environ, {"ULTRA_FAST_MAX_FAILURES": "2"}, clear=True):
+            self.assertEqual(_failure_budget(), 2)
+        with patch.dict(os.environ, {"ULTRA_FAST_MAX_FAILURES": "bad"}, clear=True):
+            self.assertEqual(_failure_budget(), 3)
 
 
 class DeterministicDDL(unittest.TestCase):
