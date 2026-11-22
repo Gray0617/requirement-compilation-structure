@@ -494,8 +494,10 @@ def _seed_gaps(output, accounts):
 
 
 _ROLE_CONTRACT_RE = re.compile(r'"([^"]{1,160})"\s*\(\s*role\s*=\s*([a-zA-Z]+)\s*\)')
-_CONTRACT_ROLES = {"region", "status", "dialog", "navigation", "tablist",
-    "radiogroup", "combobox", "textbox", "searchbox", "alert"}
+# Structural roles only. Form-control labels (textbox, combobox, searchbox)
+# made the contract list long enough to distract the model from implementing
+# features: PrestaShop dropped from 65/86 to 49/86 when they travelled too.
+_CONTRACT_ROLES = {"region", "status", "dialog", "navigation"}
 
 
 def _role_contracts(text):

@@ -220,7 +220,7 @@ class RoleContracts(unittest.TestCase):
             ["Additional information", "Comments", "Question feed", "Question {title}"])
         self.assertEqual(contracts["status"], ["Answer count"])
         self.assertEqual(contracts["navigation"], ["Main navigation"])
-        self.assertEqual(contracts["textbox"], ["Email"])
+        self.assertNotIn("textbox", contracts)
 
 
 class AdaptiveGroups(unittest.TestCase):
