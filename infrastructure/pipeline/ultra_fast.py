@@ -308,6 +308,20 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     return {"status": "GREEN", "mode": "single", "files": sorted(all_files)}, all_files
 
 
+SHELL_PATHS = ("frontend/src/pages/", "frontend/src/components/")
+
+
+def _shell_rewrite(files, has_existing):
+    """True when a chunk rewrites the application shell without adding a module.
+
+    The first chunk may legitimately start monolithic, but once any file
+    exists, an App.tsx-only response overwrites features produced by earlier
+    chunks; observed runs collapsed from 34/66 to 0/66 this way.
+    """
+    return (has_existing and "frontend/src/App.tsx" in files
+        and not any(path.startswith(SHELL_PATHS) for path in files))
+
+
 def _split_group(leaf_ids):
     """Split one failed group in document order; a single leaf cannot split."""
     if len(leaf_ids) <= 1:
@@ -380,6 +394,26 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 failed.append(leaf_ids)
                 console.show(f"Ultra-fast | Part {part}/{total} skipped after "
                     "upstream failure", str(retry)[:1000])
+                continue
+        if _shell_rewrite(files, bool(all_files)):
+            console.show(f"Ultra-fast | Part {part}/{total} rewrote the application shell",
+                "Retrying with a request for new page/component files.")
+            payload["correction"] = {"error": (
+                "Do not replace the whole application or rewrite App.tsx. "
+                "Implement this part in new files under frontend/src/pages or "
+                "frontend/src/components and return only those files. Preserve "
+                "every existing route and feature.")}
+            try:
+                retried = _request_part(model, prompt, payload, require_app=False)
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+                retried = None
+            if retried and not _shell_rewrite(retried, bool(all_files)):
+                files = retried
+            else:
+                failed.append(leaf_ids)
+                console.show(
+                    f"Ultra-fast | Part {part}/{total} skipped to preserve the "
+                    "application structure", "The shell rewrite was rejected twice.")
                 continue
         _write(files, output)
         all_files.update(files)

@@ -12,8 +12,8 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.pipeline.ultra_fast import (_chunk_budget, _maybe_seed_repair,
-    _request_part, _role_contracts, _seed_accounts, _seed_gaps, _split_group,
-    _valid_files, role_contracts_enabled, should_ultra_fast)
+    _request_part, _role_contracts, _seed_accounts, _seed_gaps, _shell_rewrite,
+    _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -221,6 +221,22 @@ class RoleContracts(unittest.TestCase):
         self.assertEqual(contracts["status"], ["Answer count"])
         self.assertEqual(contracts["navigation"], ["Main navigation"])
         self.assertNotIn("textbox", contracts)
+
+
+class ShellRewriteGuard(unittest.TestCase):
+    def test_shell_rewrite_is_rejected_when_modules_exist(self):
+        self.assertTrue(_shell_rewrite(
+            {"frontend/src/App.tsx": "x", "frontend/src/store.ts": "y"}, True))
+
+    def test_adding_a_page_is_allowed(self):
+        self.assertFalse(_shell_rewrite(
+            {"frontend/src/App.tsx": "x", "frontend/src/pages/Orders.tsx": "y"}, True))
+
+    def test_shared_module_change_is_allowed(self):
+        self.assertFalse(_shell_rewrite({"frontend/src/store.ts": "y"}, True))
+
+    def test_the_first_part_may_start_monolithic(self):
+        self.assertFalse(_shell_rewrite({"frontend/src/App.tsx": "x"}, False))
 
 
 class AdaptiveGroups(unittest.TestCase):
