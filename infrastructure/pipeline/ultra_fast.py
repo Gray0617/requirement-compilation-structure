@@ -69,9 +69,10 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
-- seed_accounts may be supplied. Initialize every account on first load with its
-  exact email, password, display_name, reputation and verified flag. Never rename,
-  merge or omit an account, and sign in using those exact credentials.
+- seed_accounts may be supplied. Initialize every account on first load with every
+  supplied field exactly (email, username, password, display_name, reputation,
+  verified, passport, mobile, gender, passenger_type). Never rename, merge or omit
+  an account, and sign in using those exact credentials.
 - The signed-in account control in the banner/header must expose the account's
   display_name as its accessible name. Do not replace that name with the email.
 - Use data-testid only as a supplement; the application must work through
@@ -109,9 +110,8 @@ Pay particular attention to these cross-cutting rules:
   "Highlight {keyword}", are contracts: render one instance per matching record
   and interpolate that record's runtime value into the accessible name. Never
   render literal braces and never replace the template with a static alias.
-- Verify that every seed_accounts entry still exists with its exact email,
-  password, display_name, reputation and verified flag; restore any account that
-  was renamed, merged or dropped.
+- Verify that every seed_accounts entry still exists with every supplied field
+  exactly; restore any account that was renamed, merged or dropped.
 - Preserve the exact role/name/heading rules from the task instructions for every
   control, region, dialog, status and page you add.
 """
@@ -350,7 +350,7 @@ def _failure_budget():
 
 
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
-        accounts, contracts):
+        accounts):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     queue = list(_chunks(tree))
     initial_total = len(queue)
@@ -375,11 +375,12 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         attempts += 1
         total = max(initial_total, part + len(queue))
         part_yaml = _part_yaml(root, nodes, leaf_ids)
+        part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
-            "seed_accounts": accounts, "role_contracts": contracts}
+            "seed_accounts": accounts, "role_contracts": part_contracts}
         if all_files:
             payload["existing_files"] = all_files
-        prompt = _instructions(contracts) + PHASED_SUFFIX.format(part=part, total=total)
+        prompt = _instructions(part_contracts) + PHASED_SUFFIX.format(part=part, total=total)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
         try:
@@ -482,14 +483,47 @@ def _required_placeholders(text):
 _SEED_LINE = re.compile(r"^\s*-\s*([A-Za-z][\w /-]{0,60}):\s*(\{.*\})\s*$", re.M)
 
 
+def _account_entries(value):
+    """Normalise the account shapes used by seed-prerequisite blocks.
+
+    Supported shapes:
+    - ``{"user": {"email": ...}}`` (a map of identity to account),
+    - ``{"accounts": [{...}], "specific_identity": {"user": {...}}}``
+      (12306; the second map carries passport and mobile values),
+    - a bare list of account objects.
+    """
+    entries = []
+    if isinstance(value, list):
+        entries = [item for item in value if isinstance(item, dict)]
+    elif isinstance(value, dict):
+        listed = value.get("accounts")
+        if isinstance(listed, list):
+            identities = value.get("specific_identity")
+            for item in listed:
+                if not isinstance(item, dict):
+                    continue
+                merged = dict(item)
+                if isinstance(identities, dict):
+                    key = merged.get("username") or merged.get("email")
+                    extra = identities.get(key)
+                    if isinstance(extra, dict):
+                        merged.update(extra)
+                entries.append(merged)
+        else:
+            entries = [item for item in value.values()
+                if isinstance(item, dict) and (item.get("email") or item.get("username"))]
+    return entries
+
+
 def _seed_accounts(text):
     """Collect every literal account declared in a seed-prerequisite block.
 
-    Requirements list accounts as one-line JSON, for example
-    ``- verified accounts: {"stack_user": {"email": ..., "display_name": ...}}``.
-    The model reliably invents or renames these unless the exact list travels
-    with the generation payload; omitted accounts make every scenario that signs
-    in as them time out.
+    Requirements list accounts as one-line JSON, either as a map of identity to
+    account or as a list with a separate identity map. The model reliably
+    invents or renames these unless the exact list travels with the generation
+    payload; omitted accounts make every scenario that signs in as them time out.
+    Additional fields (passport, mobile, gender, passenger_type) are preserved
+    because booking flows address passengers by them.
     """
     accounts = {}
     for match in _SEED_LINE.finditer(text):
@@ -499,18 +533,20 @@ def _seed_accounts(text):
             value = json.loads(match.group(2))
         except ValueError:
             continue
-        if not isinstance(value, dict):
-            continue
-        for entry in value.values():
-            if not isinstance(entry, dict) or not entry.get("email"):
-                continue
-            email = str(entry["email"])
+        for entry in _account_entries(value):
+            email = entry.get("email")
+            if not email:
+                username = entry.get("username")
+                if not username:
+                    continue
+                email = f"{username}@example.com"
+            email = str(email)
             account = accounts.setdefault(email, {"email": email})
-            for field in ("password", "display_name", "reputation", "verified"):
+            for field in ("password", "display_name", "reputation", "verified",
+                    "username", "passport", "mobile", "gender", "passenger_type"):
                 if field in entry and field not in account:
                     account[field] = entry[field]
             account.setdefault("password", "Password123!")
-            account.setdefault("display_name", email.split("@")[0].replace("_", " ").title())
             account.setdefault("reputation", 100)
             account.setdefault("verified", True)
     return [accounts[email] for email in sorted(accounts)]
@@ -542,9 +578,10 @@ def _seed_gaps(output, accounts):
         if not present:
             gaps.append({"email": email, "reason": "missing"})
             continue
-        if account["display_name"] not in literals:
+        display_name = account.get("display_name")
+        if display_name and display_name not in literals:
             gaps.append({"email": email, "reason": "display_name",
-                "expected": account["display_name"]})
+                "expected": display_name})
         elif account["password"] not in literals:
             gaps.append({"email": email, "reason": "password",
                 "expected": account["password"]})
@@ -552,10 +589,16 @@ def _seed_gaps(output, accounts):
 
 
 _ROLE_CONTRACT_RE = re.compile(r'"([^"]{1,160})"\s*\(\s*role\s*=\s*([a-zA-Z]+)\s*\)')
-# Structural roles only. Form-control labels (textbox, combobox, searchbox)
-# made the contract list long enough to distract the model from implementing
-# features: PrestaShop dropped from 65/86 to 49/86 when they travelled too.
-_CONTRACT_ROLES = {"region", "status", "dialog", "navigation"}
+# Every explicitly annotated role participates. The list is scoped to the
+# chunk's own four leaves, so a large task does not receive hundreds of
+# unrelated labels in every request.
+_CONTRACT_ROLES = {
+    "button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio",
+    "radiogroup", "tab", "tablist", "tabpanel", "menu", "menubar", "menuitem",
+    "region", "status", "dialog", "navigation", "table", "row", "listitem",
+    "article", "group", "alert", "heading", "spinbutton", "timer",
+    "progressbar", "img",
+}
 
 
 def _role_contracts(text):
@@ -721,7 +764,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         console.show("Ultra-fast | Large requirements; using 4-leaf continuation groups",
             f"{len(tree.leaves)} leaves, {len(requirements):,} characters")
     report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console,
-        files, accounts, contracts)
+        files, accounts)
     report = _maybe_refine(model, requirements, output, arc_dir, console, report,
         len(tree.leaves))
     return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)

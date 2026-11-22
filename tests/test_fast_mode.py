@@ -132,6 +132,21 @@ class SeedAccounts(unittest.TestCase):
         self.assertEqual(stack["reputation"], 100)
         self.assertTrue(stack["verified"])
 
+    def test_extracts_list_accounts_with_identity_fields(self):
+        text = ('          - verified account directory: {"accounts": [{"username": '
+            '"booking_paid_user", "email": "booking_paid_user@example.com", '
+            '"password": "Password123!", "gender": "Male", "passenger_type": "Adult"}], '
+            '"specific_identity": {"booking_paid_user": {"passport": "P20269995", '
+            '"mobile": "13800000095"}}}')
+        accounts = _seed_accounts(text)
+        self.assertEqual(len(accounts), 1)
+        account = accounts[0]
+        self.assertEqual(account["email"], "booking_paid_user@example.com")
+        self.assertEqual(account["passport"], "P20269995")
+        self.assertEqual(account["mobile"], "13800000095")
+        self.assertEqual(account["passenger_type"], "Adult")
+        self.assertNotIn("display_name", account)
+
     def test_detects_missing_and_misnamed_accounts(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -220,7 +235,7 @@ class RoleContracts(unittest.TestCase):
             ["Additional information", "Comments", "Question feed", "Question {title}"])
         self.assertEqual(contracts["status"], ["Answer count"])
         self.assertEqual(contracts["navigation"], ["Main navigation"])
-        self.assertNotIn("textbox", contracts)
+        self.assertEqual(contracts["textbox"], ["Email"])
 
 
 class ShellRewriteGuard(unittest.TestCase):
