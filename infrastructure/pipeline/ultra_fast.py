@@ -85,6 +85,12 @@ This is a self-contained web application. Follow these rules:
   accordion or button reveals them, render all of them visible at once. Hide a
   region behind a tab only when the requirement explicitly assigns it to that
   tab; navigable links inside it must remain links (role=link).
+- On a results/search page, keep the criteria form (Origin, Destination,
+  Departure date, "Update results") rendered at all times. When the edited
+  criteria match nothing, render the empty state inside the results region
+  (for example "No flights found" plus "Modify search") instead of unmounting
+  or hiding the form; tests edit the route criteria first and then click
+  "Update results".
 - Navigation entries named as click targets in scenarios must be visible and
   clickable in the stated order. If a scenario says "Open More services and
   follow Reimbursement vouchers" right after signing in, a "More services"
