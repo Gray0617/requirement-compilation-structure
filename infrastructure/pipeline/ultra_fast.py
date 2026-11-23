@@ -68,6 +68,16 @@ This is a self-contained web application. Follow these rules:
   pointer is inside, because tests hover the account control and then click a
   menu item. Non-navigating menu commands such as "Log out" must carry
   role="menuitem" so getByRole('menuitem', { name: 'Log out' }) matches.
+  The trigger's click handler must OPEN the menu (setOpen(true)), never toggle
+  it: a click after mouseenter would otherwise close the menu the hover just
+  opened and every menu item becomes invisible. Close only on outside click,
+  Escape or a menu action.
+- Never render two controls with the same accessible name anywhere in the
+  header/navigation. Tests locate actions with button().or(link()), so a text
+  link "More services" next to an icon button aria-label="More services"
+  resolves to two elements and every click fails in strict mode. Keep exactly
+  one visible control per name; put the icon inside that single link/button or
+  give it a distinct name such as "Open service menu".
 - Every business record the requirement names "Record <identity>" (orders,
   travelers, contacts, invoices, addresses, passengers, flight-status results,
   airport services) must be exactly one element with role="listitem" inside a
@@ -114,7 +124,9 @@ This is a self-contained web application. Follow these rules:
   "Order total: ¥530" or "Refund fee: ¥100"; those stay exact as written, and
   their separators and spacing must match the quoted string. Never append a
   trailing period to a quoted sentence or message; the quoted string is the
-  complete text.
+  complete text. Do not append extra nouns either: a quoted "Baggage allowance"
+  must not become "Baggage allowance notices", and a quoted "Power banks" stays
+  "Power banks".
 - Keep each role+accessible-name pair unique on a page unless the requirement
   explicitly repeats it in a list, table or item row. In particular, do not repeat
   a navigation link/button in the page body or breadcrumb with the same name:
