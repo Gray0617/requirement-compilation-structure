@@ -122,6 +122,13 @@ This is a self-contained web application. Follow these rules:
   control must already be visible on that page (for example a top-level
   navigation entry); do not hide it inside another menu that must be opened
   first.
+- When a scenario clicks a parent entry and then a child entry inside the SAME
+  named navigation (for example "Information management" then "My Passengers"
+  inside "Personal center menu"), keep the child links inside that navigation
+  landmark after the parent navigation, for example on the Information
+  management page itself. Do not move them to a separate navigation with a
+  different aria-label, because tests scope the second click to the original
+  navigation.
 - Tests match visible text with exact strings. Render every value, message and
   label the requirement quotes as the complete text of a single element, with
   no prefix, suffix or extra punctuation: write <p>JD5162</p>,
