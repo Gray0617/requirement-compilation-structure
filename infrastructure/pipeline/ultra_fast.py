@@ -64,6 +64,22 @@ This is a self-contained web application. Follow these rules:
   with getByRole('link', { name }); a <button> or role="menuitem" element does
   not match. Render only non-navigating commands (for example "Log out") as
   buttons.
+- Navigation entries named as click targets in scenarios must be visible and
+  clickable in the stated order. If a scenario says "Open More services and
+  follow Reimbursement vouchers" right after signing in, a "More services"
+  control must already be visible on that page (for example a top-level
+  navigation entry); do not hide it inside another menu that must be opened
+  first.
+- Tests match visible text with exact strings. Render every value, message and
+  label the requirement quotes as the complete text of a single element, with
+  no prefix, suffix or extra punctuation: write <p>JD5162</p>,
+  <p>Pending payment</p> and <p>Changes allowed before departure</p>, not
+  <p>Flight JD5162</p>, <p>Status Pending payment</p> or a sentence ending in a
+  period. Put captions such as "Flight" or "Status" in a separate element (or a
+  heading/aria-label); they must not be concatenated into the value's text node.
+  The exception is strings the requirement itself quotes with a prefix, such as
+  "Order total: ¥530" or "Refund fee: ¥100"; those stay exact as written, and
+  their separators and spacing must match the quoted string.
 - Keep each role+accessible-name pair unique on a page unless the requirement
   explicitly repeats it in a list, table or item row. In particular, do not repeat
   a navigation link/button in the page body or breadcrumb with the same name:
@@ -80,7 +96,10 @@ This is a self-contained web application. Follow these rules:
   verified, passport, mobile, gender, passenger_type). Never rename, merge or omit
   an account, and sign in using those exact credentials.
 - The signed-in account control in the banner/header must expose the account's
-  display_name as its accessible name. Do not replace that name with the email.
+  display_name as its accessible name when the requirement does not state a name
+  for that control. Never replace that name with the email. If the requirement
+  states an explicit accessible name (for example "My account"(role=button)),
+  use that exact name instead.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
 - Return complete file contents, never diffs or placeholders. Keep files under
