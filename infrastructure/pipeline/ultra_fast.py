@@ -95,6 +95,12 @@ This is a self-contained web application. Follow these rules:
   accordion or button reveals them, render all of them visible at once. Hide a
   region behind a tab only when the requirement explicitly assigns it to that
   tab; navigable links inside it must remain links (role=link).
+- Dropdown and popover menus must close on every navigation and must never
+  leave an absolutely positioned overlay above the page content. A quick-entry
+  menu opened from the header that stays open intercepts pointer events and
+  makes every later click on the page time out. If the requirement asks for
+  quick entries on the personal center page, render them as a normal region in
+  the page content, not as a floating header popover.
 - On a results/search page, keep the criteria form (Origin, Destination,
   Departure date, "Update results") rendered at all times. When the edited
   criteria match nothing, render the empty state inside the results region
