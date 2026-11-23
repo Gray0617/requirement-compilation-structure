@@ -64,6 +64,17 @@ This is a self-contained web application. Follow these rules:
   with getByRole('link', { name }); a <button> or role="menuitem" element does
   not match. Render only non-navigating commands (for example "Log out") as
   buttons.
+- Account menus must also open on hover (mouseenter) and stay open while the
+  pointer is inside, because tests hover the account control and then click a
+  menu item. Non-navigating menu commands such as "Log out" must carry
+  role="menuitem" so getByRole('menuitem', { name: 'Log out' }) matches.
+- Every business record the requirement names "Record <identity>" (orders,
+  travelers, contacts, invoices, addresses, passengers, flight-status results,
+  airport services) must be exactly one element with role="listitem" inside a
+  list, role="row" inside a table/grid, or role="group", with aria-label
+  exactly "Record <identity>". Never give these records role="region"; reserve
+  region for named page sections. Render the record's values as separate child
+  elements as required above.
 - Navigation entries named as click targets in scenarios must be visible and
   clickable in the stated order. If a scenario says "Open More services and
   follow Reimbursement vouchers" right after signing in, a "More services"
@@ -79,7 +90,9 @@ This is a self-contained web application. Follow these rules:
   heading/aria-label); they must not be concatenated into the value's text node.
   The exception is strings the requirement itself quotes with a prefix, such as
   "Order total: ¥530" or "Refund fee: ¥100"; those stay exact as written, and
-  their separators and spacing must match the quoted string.
+  their separators and spacing must match the quoted string. Never append a
+  trailing period to a quoted sentence or message; the quoted string is the
+  complete text.
 - Keep each role+accessible-name pair unique on a page unless the requirement
   explicitly repeats it in a list, table or item row. In particular, do not repeat
   a navigation link/button in the page body or breadcrumb with the same name:
