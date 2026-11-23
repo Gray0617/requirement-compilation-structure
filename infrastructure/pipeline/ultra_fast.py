@@ -75,6 +75,16 @@ This is a self-contained web application. Follow these rules:
   exactly "Record <identity>". Never give these records role="region"; reserve
   region for named page sections. Render the record's values as separate child
   elements as required above.
+- Apply the Record rule to every region that lists named entities, even when the
+  requirement does not repeat the word "Record": selected passengers inside
+  "Selected passengers", saved records, flight-status results, and service
+  entries such as a city-bus line. Each entry is one element named
+  "Record <identity>" with role listitem, row or group; the identity is the
+  entity's own name (for example "Record Fangzhuang line", not the region name).
+- If a requirement names several regions on one page without saying that a tab,
+  accordion or button reveals them, render all of them visible at once. Hide a
+  region behind a tab only when the requirement explicitly assigns it to that
+  tab; navigable links inside it must remain links (role=link).
 - Navigation entries named as click targets in scenarios must be visible and
   clickable in the stated order. If a scenario says "Open More services and
   follow Reimbursement vouchers" right after signing in, a "More services"
