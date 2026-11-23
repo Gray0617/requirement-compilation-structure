@@ -835,10 +835,11 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
     root = yaml.safe_load(requirements)
     tree = RequirementTree(root)
     nodes = _node_index(root)
-    # The model proxy truncates a single response near 180 s. Give a complete
-    # response just under that ceiling; a failure falls back to smaller groups.
+    # Under parallel task runs the upstream proxy is slower than its typical
+    # single-run latency; local single runs at 300 s complete without failures.
+    # Allow that headroom, and fall back to smaller groups on real timeouts.
     os.environ.setdefault("FAST_MODEL_TIMEOUT_SECONDS",
-        os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "185"))
+        os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "300"))
     model = TextModel()
     accounts = _seed_accounts(requirements)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
