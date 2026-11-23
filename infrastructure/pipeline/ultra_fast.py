@@ -101,6 +101,15 @@ This is a self-contained web application. Follow these rules:
   (for example "No flights found" plus "Modify search") instead of unmounting
   or hiding the form; tests edit the route criteria first and then click
   "Update results".
+- The requirement may contain several seed prerequisite blocks (for example
+  more than one "published booking inventory" list). Merge all of them: keep
+  every listed record, including a second entry for the same flight or entity
+  on a different date or with different values. Do not treat a repeated number
+  as a replacement for an earlier entry.
+- When a requirement says choosing a letter or single-character choice (for
+  example C) inside a region filters a list, render that selector as buttons
+  inside the region, one per letter with the accessible name exactly the
+  letter, and show the matching entries after the click.
 - When a dialog or sub-view reuses a label that also names a region (for
   example a "Login password" region on Account security and a "Login password"
   field inside the Verify identity dialog), render the dialog view INSTEAD of
