@@ -91,6 +91,12 @@ This is a self-contained web application. Follow these rules:
   (for example "No flights found" plus "Modify search") instead of unmounting
   or hiding the form; tests edit the route criteria first and then click
   "Update results".
+- When a dialog or sub-view reuses a label that also names a region (for
+  example a "Login password" region on Account security and a "Login password"
+  field inside the Verify identity dialog), render the dialog view INSTEAD of
+  the page content: unmount the region while the dialog is open. CSS hiding,
+  display:none, aria-hidden or inert do not help, because getByLabel matches
+  labelled regions as well as form fields and resolves to both elements.
 - Navigation entries named as click targets in scenarios must be visible and
   clickable in the stated order. If a scenario says "Open More services and
   follow Reimbursement vouchers" right after signing in, a "More services"
