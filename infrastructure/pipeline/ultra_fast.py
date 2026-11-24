@@ -248,6 +248,19 @@ ROLE_CONTRACT_REFINE_RULE = """
   places it. Template labels must interpolate each record. Add every missing one.
 """
 
+SHARED_STATE_RULE = """
+- This application is exercised by independent browser contexts that do not
+  share localStorage: another signed-in account may need to see data created in
+  a different context. Persist mutable application data on the server. The
+  backend already exposes:
+  GET /api/state/<key> -> {"key": "<key>", "value": <json or null>}
+  PUT /api/state/<key> with JSON body {"value": <json>} (await the response)
+  On boot, GET the whole state (for example key "app"); after every mutation,
+  await PUT of the complete state before navigating or showing the result.
+  Keep a synchronous in-memory copy for rendering. localStorage may be a cache,
+  but it must not be the source of truth: separate contexts cannot see it.
+"""
+
 SEED_REPAIR_SUFFIX = """
 
 SEED REPAIR: The application builds, but the accounts listed in
@@ -391,8 +404,9 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
         "role_contracts": contracts,
         "correction": {"error": build["output"][-16000:]}}
     try:
-        files = _request_part(model, _instructions(contracts) + REPAIR_SUFFIX, payload,
-            require_app=False)
+        files = _request_part(model,
+            _instructions(contracts, _shared_state(requirements_yaml)) + REPAIR_SUFFIX,
+            payload, require_app=False)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
         console.show(f"Ultra-fast | Repair failed for part {part}/{total}", str(error)[:1000])
         return build
@@ -408,7 +422,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     payload = {"requirements_yaml": requirements, "file_contract": _contract(),
         "seed_accounts": accounts, "role_contracts": contracts}
     try:
-        files = _request_part(model, _instructions(contracts), payload, require_app=True)
+        files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
+            payload, require_app=True)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Single pass unavailable; switching to continuation groups",
             str(error)[:1000])
@@ -470,6 +485,7 @@ def _failure_budget():
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
         accounts):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
+    shared_state = _shared_state(requirements)
     queue = list(_chunks(tree))
     initial_total = len(queue)
     max_attempts, time_budget = _chunk_budget()
@@ -498,7 +514,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             "seed_accounts": accounts, "role_contracts": part_contracts}
         if all_files:
             payload["existing_files"] = all_files
-        prompt = _instructions(part_contracts) + PHASED_SUFFIX.format(part=part, total=total)
+        prompt = (_instructions(part_contracts, shared_state)
+            + PHASED_SUFFIX.format(part=part, total=total))
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
         try:
@@ -739,12 +756,20 @@ def role_contracts_enabled() -> bool:
         "", "0", "false", "no", "off"}
 
 
-def _instructions(contracts):
-    return INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "")
+def _shared_state(requirements):
+    """True when scenarios run users in independent browser contexts."""
+    text = (requirements or "").lower()
+    return "browser context" in text or "independent browser" in text
 
 
-def _refine_prompt(contracts):
-    return (INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "") + REFINE_RULES
+def _instructions(contracts, shared=False):
+    return (INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "")
+        + (SHARED_STATE_RULE if shared else ""))
+
+
+def _refine_prompt(contracts, shared=False):
+    return (INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "")
+        + (SHARED_STATE_RULE if shared else "") + REFINE_RULES
         + (ROLE_CONTRACT_REFINE_RULE if contracts else ""))
 
 
@@ -767,7 +792,9 @@ def refine_application(model, requirements, output, arc_dir, console):
         "seed_accounts": _seed_accounts(requirements),
         "role_contracts": contracts}
     try:
-        files = _request_part(model, _refine_prompt(contracts), payload, require_app=False)
+        files = _request_part(model,
+            _refine_prompt(contracts, _shared_state(requirements)), payload,
+            require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
         return {"status": "SKIPPED", "error": str(error)[:1000]}
@@ -820,8 +847,9 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
         "file_contract": _contract(), "seed_accounts": accounts,
         "role_contracts": contracts, "missing_seed_accounts": gaps}
     try:
-        files = _request_part(model, _instructions(contracts) + SEED_REPAIR_SUFFIX, payload,
-            require_app=False)
+        files = _request_part(model,
+            _instructions(contracts, _shared_state(requirements)) + SEED_REPAIR_SUFFIX,
+            payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,
             "error": str(error)[:1000]}
