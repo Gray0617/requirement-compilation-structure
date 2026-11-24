@@ -104,11 +104,16 @@ class TextModel:
         self._reasoning_supported = True
         self.json_mode = json_mode
         self._token_parameter = "max_completion_tokens"
-        self.attempts = 1 if fast_mode() else MODEL_ATTEMPTS
+        # An explicit timeout marks a speed-first caller (the ultra-fast compiler
+        # sets it) that already splits or retries the request itself, exactly as
+        # the competition runner does. Retrying a timed-out call inside the SDK
+        # would multiply that timeout without adding information.
+        fast = fast_mode() or bool(os.getenv("FAST_MODEL_TIMEOUT_SECONDS", "").strip())
+        self.attempts = 1 if fast else MODEL_ATTEMPTS
         self.client = OpenAI(
             api_key=api_key,
             base_url=os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1",
-            timeout=model_timeout_seconds(), max_retries=0 if fast_mode() else 2,
+            timeout=model_timeout_seconds(), max_retries=0 if fast else 2,
             http_client=http_client(),
         )
 
@@ -116,6 +121,9 @@ class TextModel:
         """Apply one output budget to JSON calls, with legacy endpoint compatibility."""
         while True:
             options = dict(arguments)
+            # Read the timeout per call: the compiler raises it for a single
+            # refine request and restores it afterwards.
+            options.setdefault("timeout", model_timeout_seconds())
             if not getattr(self, "_reasoning_supported", True):
                 options.pop("reasoning_effort", None)
                 options.pop("extra_body", None)

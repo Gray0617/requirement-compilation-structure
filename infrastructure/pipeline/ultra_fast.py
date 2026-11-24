@@ -284,11 +284,15 @@ every existing account, and return complete contents of the files you change.
 PHASED_SUFFIX = """
 
 PHASED MODE: This response is part {part} of {total} of a larger requirement set.
-requirements_yaml contains only this part. If existing_files is supplied, it is the
-current application: preserve every existing route, page, control, state and
-behavior, and extend it rather than replacing it. Return complete contents of every
-file you change or add; you may omit files that do not change. Do not remove an
-earlier feature to make room for this part.
+requirements_yaml contains only this part. If existing_files is supplied, it holds
+the current application files most relevant to this part: preserve every existing
+route, page, control, state and behavior, and extend it rather than replacing it.
+Return complete contents of every file you change or add; you may omit files that
+do not change. Do not remove an earlier feature to make room for this part.
+If existing_file_index is supplied, it maps every other current file to the
+symbols it already declares. Those files stay on disk but belong to other parts:
+do not return them, do not recreate a file with an existing path, and import
+their symbols if you need them.
 """
 
 REPAIR_SUFFIX = """
@@ -357,6 +361,76 @@ def _part_yaml(root, nodes, leaf_ids):
 def _chunks(tree):
     size = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES", "4")))
     return [tree.leaves[index:index + size] for index in range(0, len(tree.leaves), size)]
+
+
+CORE_FILES = ("frontend/src/App.tsx", "frontend/src/store.ts", "frontend/src/store.tsx")
+# Split camelCase and paths so "QuestionFeed.tsx" offers "question" and "feed".
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_DECLARATION = re.compile(r"(?:function|const|interface|type|class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _tokens(text, minimum=4):
+    return {word.lower() for word in _WORD.findall(text) if len(word) >= minimum}
+
+
+def _file_signature(path, content):
+    """Words naming this file and the symbols it declares."""
+    names = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return _tokens(names + " " + " ".join(_DECLARATION.findall(content)), minimum=3)
+
+
+def _declarations(content, limit=8):
+    """The symbols a file exports, as a compact index entry."""
+    names = []
+    for name in _DECLARATION.findall(content):
+        if name not in names:
+            names.append(name)
+    return ", ".join(names[:limit])
+
+
+def _existing_budget():
+    """Characters of existing source sent with one part."""
+    try:
+        return max(1000, int(os.getenv("ULTRA_FAST_EXISTING_CHARS", "36000")))
+    except ValueError:
+        return 36000
+
+
+def _scoped_files(all_files, part_yaml, budget=None, generic=None):
+    """Return (files to send, file index) for one part.
+
+    Replaying the whole application into every part made late parts tens of
+    thousands of tokens long, which pushed single calls past the read timeout
+    on a loaded proxy. Core modules always travel; other files travel when they
+    share words with this part's requirements, and the remainder become a cheap
+    symbol index so the model never recreates a file that already exists.
+    """
+    if budget is None:
+        budget = _existing_budget()
+    names = [path for path in sorted(all_files) if path not in COMPILER_OWNED]
+    if sum(len(all_files[path]) for path in names) <= budget:
+        return {path: all_files[path] for path in names}, {}
+    # Words from the shared root description name the whole application, so
+    # they cannot tell one part's pages from another's.
+    wanted = _tokens(part_yaml) - (generic or set())
+    selected = {path: all_files[path] for path in CORE_FILES if path in all_files}
+    used = sum(len(text) for text in selected.values())
+    ranked = sorted(((-len(wanted & _file_signature(path, all_files[path])), path)
+        for path in names if path not in selected))
+    for negative, path in ranked:
+        size = len(all_files[path])
+        if negative == 0:
+            continue
+        if used + size > budget:
+            # The best match may be a large page that owns this part's feature;
+            # omitting it would leave the model unable to edit that page.
+            if path == ranked[0][1]:
+                selected[path] = all_files[path]
+            break
+        selected[path] = all_files[path]
+        used += size
+    index = {path: _declarations(all_files[path]) for path in names if path not in selected}
+    return selected, index
 
 
 def _build(output):
@@ -509,6 +583,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     max_failures = _failure_budget()
     deadline = time.monotonic() + time_budget
     all_files = dict(existing)
+    generic = _tokens(yaml.safe_dump({"name": root.get("name", ""),
+        "description": root.get("description", {}),
+        "scenarios": root.get("scenarios", []) or []}))
     completed, failed = [], []
     part, attempts, failures = 0, 0, 0
     aborted = False
@@ -530,7 +607,10 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": part_contracts}
         if all_files:
-            payload["existing_files"] = all_files
+            scoped, index = _scoped_files(all_files, part_yaml, generic=generic)
+            payload["existing_files"] = scoped
+            if index:
+                payload["existing_file_index"] = index
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total))
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",

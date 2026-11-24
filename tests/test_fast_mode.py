@@ -7,13 +7,14 @@ import unittest
 from unittest.mock import Mock, patch
 
 from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
-    clamp_turns, fast_mode, skip_generated_tests, skip_independent_acceptance,
-    ultra_fast_mode)
+    clamp_turns, fast_mode, model_timeout_seconds, skip_generated_tests,
+    skip_independent_acceptance, ultra_fast_mode)
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
+from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_chunk_budget, _failure_budget, _maybe_seed_repair,
-    _request_part, _role_contracts, _seed_accounts, _seed_gaps, _shell_rewrite,
-    _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
+    _request_part, _role_contracts, _scoped_files, _seed_accounts, _seed_gaps,
+    _shell_rewrite, _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -236,6 +237,88 @@ class RoleContracts(unittest.TestCase):
         self.assertEqual(contracts["status"], ["Answer count"])
         self.assertEqual(contracts["navigation"], ["Main navigation"])
         self.assertEqual(contracts["textbox"], ["Email"])
+
+
+class ModelTimeout(unittest.TestCase):
+    def test_local_quality_mode_keeps_the_long_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(model_timeout_seconds(), 600)
+
+    def test_explicit_timeout_wins_in_every_mode(self):
+        with patch.dict(os.environ, {"FAST_MODEL_TIMEOUT_SECONDS": "300"}, clear=True):
+            self.assertEqual(model_timeout_seconds(), 300)
+        with patch.dict(os.environ, {"ARCBENCH_OUTPUT_DIR": "/workspace/template",
+                "FAST_MODEL_TIMEOUT_SECONDS": "300"}, clear=True):
+            self.assertEqual(model_timeout_seconds(), 300)
+
+    def test_fast_mode_without_override_uses_the_short_default(self):
+        with patch.dict(os.environ, {"ARCBENCH_OUTPUT_DIR": "/workspace/template"}, clear=True):
+            self.assertEqual(model_timeout_seconds(), 120)
+
+    def test_explicit_timeout_removes_sdk_retries_outside_fast_mode(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key",
+                "FAST_MODEL_TIMEOUT_SECONDS": "300"}, clear=True):
+            model = TextModel()
+            self.assertEqual(model.attempts, 1)
+            self.assertEqual(model.client.max_retries, 0)
+
+    def test_quality_mode_without_override_keeps_sdk_retries(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}, clear=True):
+            model = TextModel()
+            self.assertGreater(model.attempts, 1)
+            self.assertEqual(model.client.max_retries, 2)
+
+
+class ScopedExistingFiles(unittest.TestCase):
+    part = "Sections: answers, comments, votes. Publish an answer and comment on a question."
+
+    def test_small_applications_are_sent_whole(self):
+        files = {"frontend/src/App.tsx": "a", "frontend/src/store.ts": "b"}
+        self.assertEqual(_scoped_files(files, self.part, budget=1000), (files, {}))
+
+    def test_large_applications_keep_core_and_matching_files(self):
+        files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/store.ts": "b" * 40,
+            "frontend/src/pages/Answers.tsx": "export function AnswerList() { return null; }",
+            "frontend/src/pages/Billing.tsx": "x" * 40}
+        selected, index = _scoped_files(files, self.part, budget=140)
+        self.assertIn("frontend/src/App.tsx", selected)
+        self.assertIn("frontend/src/store.ts", selected)
+        self.assertIn("frontend/src/pages/Answers.tsx", selected)
+        self.assertNotIn("frontend/src/pages/Billing.tsx", selected)
+        self.assertEqual(list(index), ["frontend/src/pages/Billing.tsx"])
+
+    def test_the_index_reports_symbols_so_omitted_files_stay_usable(self):
+        files = {"frontend/src/store.ts": "s" * 5000,
+            "frontend/src/pages/Profile.tsx": "export function Profile() { return null; }"}
+        selected, index = _scoped_files(files, self.part, budget=100)
+        self.assertEqual(selected, {"frontend/src/store.ts": "s" * 5000})
+        self.assertEqual(index, {"frontend/src/pages/Profile.tsx": "Profile"})
+
+    def test_the_best_match_travels_even_when_it_alone_exceeds_the_budget(self):
+        page = "export function QuestionPage() { /* answers */ }" * 20
+        files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/store.ts": "b" * 40,
+            "frontend/src/pages/QuestionPage.tsx": page,
+            "frontend/src/pages/Billing.tsx": "export function Billing() {}" * 30}
+        selected, index = _scoped_files(files, self.part, budget=140)
+        self.assertIn("frontend/src/pages/QuestionPage.tsx", selected)
+        self.assertNotIn("frontend/src/pages/Billing.tsx", selected)
+        self.assertEqual(list(index), ["frontend/src/pages/Billing.tsx"])
+
+    def test_compiler_owned_files_are_never_sent_or_indexed(self):
+        files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/main.tsx": "m" * 40,
+            "frontend/src/pages/Billing.tsx": "b" * 40}
+        selected, index = _scoped_files(files, self.part, budget=100)
+        self.assertNotIn("frontend/src/main.tsx", selected)
+        self.assertNotIn("frontend/src/main.tsx", index)
+
+    def test_shared_description_words_do_not_select_anything(self):
+        files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/store.tsx": "b" * 40,
+            "frontend/src/pages/QuestionPage.tsx": "export function QuestionPage() {}"}
+        selected, index = _scoped_files(files, self.part, budget=90,
+            generic={"question", "answer", "answerlist"})
+        self.assertEqual(selected, {"frontend/src/App.tsx": "a" * 40,
+            "frontend/src/store.tsx": "b" * 40})
+        self.assertIn("frontend/src/pages/QuestionPage.tsx", index)
 
 
 class ShellRewriteGuard(unittest.TestCase):

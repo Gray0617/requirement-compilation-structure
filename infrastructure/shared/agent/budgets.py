@@ -75,5 +75,12 @@ def parallel_workers() -> int:
 
 
 def model_timeout_seconds() -> int:
-    """Do not let one stalled model call hold a stage for ten minutes."""
-    return _positive("FAST_MODEL_TIMEOUT_SECONDS", 120) if fast_mode() else 600
+    """Do not let one stalled model call hold a stage for ten minutes.
+
+    An explicit FAST_MODEL_TIMEOUT_SECONDS wins in every mode: the ultra-fast
+    compiler sets it once to match the competition runner, and raises it just
+    for the refine pass, so local runs must observe the same limits.
+    """
+    if os.getenv("FAST_MODEL_TIMEOUT_SECONDS", "").strip():
+        return _positive("FAST_MODEL_TIMEOUT_SECONDS", 120)
+    return 120 if fast_mode() else 600
