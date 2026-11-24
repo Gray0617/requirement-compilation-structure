@@ -589,14 +589,19 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     completed, failed = [], []
     part, attempts, failures = 0, 0, 0
     aborted = False
+    skipped = []
     while queue:
         if attempts >= max_attempts:
+            skipped = [list(group) for group in queue]
             console.show("Ultra-fast | Attempt budget reached",
-                f"{attempts}/{max_attempts} requests; keeping the partial application.")
+                f"{attempts}/{max_attempts} requests; keeping the partial application "
+                f"and reporting {len(skipped)} unfinished groups.")
             break
         if time.monotonic() >= deadline:
+            skipped = [list(group) for group in queue]
             console.show("Ultra-fast | Time budget reached",
-                "Stopping chunk generation and keeping the partial application.")
+                "Stopping chunk generation and keeping the partial application "
+                f"({len(skipped)} requirement groups were not generated).")
             break
         leaf_ids = queue.pop(0)
         part += 1
@@ -688,8 +693,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             failed.append(leaf_ids)
         save_json(arc_dir / "ultra_fast.json", {"status": "PARTIAL" if failed else "RUNNING",
             "mode": "chunked", "parts": completed, "failed_parts": failed,
-            "part": part, "total": total, "attempts": attempts, "aborted": aborted,
-            "files": sorted(all_files),
+            "skipped_parts": skipped, "part": part, "total": total,
+            "attempts": attempts, "aborted": aborted, "files": sorted(all_files),
             "failure": None if not build["returncode"] else build["output"][-8000:]})
     final = _build(output)
     if final["returncode"]:
@@ -701,11 +706,21 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             total, total, console)
     if final["returncode"]:
         raise ValueError("Ultra-fast generation did not produce a building application")
-    report = {"status": "GREEN", "mode": "chunked", "parts": completed,
-        "failed_parts": failed, "total_parts": total, "aborted": aborted,
-        "files": sorted(all_files)}
+    report = _chunk_report(completed, failed, skipped, total, aborted, all_files)
     save_json(arc_dir / "ultra_fast.json", report)
     return report
+
+
+def _chunk_report(completed, failed, skipped, total, aborted, files):
+    """A building application is not a complete one.
+
+    The time or attempt budget can stop the queue early; unfinished groups must
+    be reported instead of a GREEN status that hides the missing requirements.
+    """
+    return {"status": "PARTIAL" if (failed or skipped) else "GREEN",
+        "mode": "chunked", "parts": completed, "failed_parts": failed,
+        "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
+        "files": sorted(files)}
 
 
 def _required_placeholders(text):
@@ -934,7 +949,9 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
         save_json(arc_dir / "ultra_fast.json", report)
         return report
     enabled = os.getenv("ULTRA_FAST_REFINE", "1").strip().lower() not in {"0", "false", "no", "off"}
-    if not enabled or leaf_count <= 8 or report.get("status") != "GREEN":
+    # PARTIAL means the budget stopped the queue early; the refine pass is the
+    # only remaining chance to implement those requirement groups.
+    if not enabled or leaf_count <= 8 or report.get("status") not in {"GREEN", "PARTIAL"}:
         return report
     result = refine_application(model, requirements, output, arc_dir, console)
     report["refine"] = result
@@ -944,7 +961,7 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
 
 def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts):
     """Restore any declared account the generated application dropped or renamed."""
-    if not accounts or report.get("status") != "GREEN":
+    if not accounts or report.get("status") not in {"GREEN", "PARTIAL"}:
         return report
     gaps = _seed_gaps(output, accounts)
     if not gaps:

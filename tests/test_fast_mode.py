@@ -12,9 +12,10 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
-from infrastructure.pipeline.ultra_fast import (_chunk_budget, _failure_budget, _maybe_seed_repair,
-    _request_part, _role_contracts, _scoped_files, _seed_accounts, _seed_gaps,
-    _shell_rewrite, _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
+from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _failure_budget,
+    _maybe_seed_repair, _request_part, _role_contracts, _scoped_files, _seed_accounts,
+    _seed_gaps, _shell_rewrite, _split_group, _valid_files, role_contracts_enabled,
+    should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -319,6 +320,22 @@ class ScopedExistingFiles(unittest.TestCase):
         self.assertEqual(selected, {"frontend/src/App.tsx": "a" * 40,
             "frontend/src/store.tsx": "b" * 40})
         self.assertIn("frontend/src/pages/QuestionPage.tsx", index)
+
+
+class ChunkReport(unittest.TestCase):
+    def test_a_complete_building_application_is_green(self):
+        report = _chunk_report([["a"], ["b"]], [], [], 2, False, {"frontend/src/App.tsx": "x"})
+        self.assertEqual(report["status"], "GREEN")
+        self.assertEqual(report["skipped_parts"], [])
+
+    def test_an_early_stop_is_partial_and_lists_the_unfinished_groups(self):
+        report = _chunk_report([["a"]], [], [["b"], ["c"]], 3, False, {"frontend/src/App.tsx": "x"})
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertEqual(report["skipped_parts"], [["b"], ["c"]])
+
+    def test_failed_groups_are_partial_even_without_skips(self):
+        report = _chunk_report([["a"]], [["b"]], [], 2, False, {})
+        self.assertEqual(report["status"], "PARTIAL")
 
 
 class ShellRewriteGuard(unittest.TestCase):
