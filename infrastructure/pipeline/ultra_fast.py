@@ -204,6 +204,12 @@ This is a self-contained web application. Follow these rules:
   for that control. Never replace that name with the email. If the requirement
   states an explicit accessible name (for example "My account"(role=button)),
   use that exact name instead.
+- The global searchbox belongs inside the same banner element that renders the
+  logo, the account control and the main navigation. Render it as a descendant
+  of that <header>/role="banner" element, never as a sibling of it, and never
+  render a second search control outside it. Tests query the banner's
+  descendants by role and name. Never hide a control with display:none to
+  remove a duplicate: remove the duplicate instead.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
 - Return complete file contents, never diffs or placeholders. Keep files under
@@ -367,6 +373,10 @@ CORE_FILES = ("frontend/src/App.tsx", "frontend/src/store.ts", "frontend/src/sto
 # Split camelCase and paths so "QuestionFeed.tsx" offers "question" and "feed".
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _DECLARATION = re.compile(r"(?:function|const|interface|type|class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)")
+# Files that own a landmark: a chunk that cannot see them invents a second
+# banner/navigation and renders it as a sibling, which breaks banner-scoped
+# queries for every later test.
+_LANDMARK = re.compile(r"<header\b|role\s*=\s*[\"'](?:banner|navigation)[\"']")
 
 
 def _tokens(text, minimum=4):
@@ -414,6 +424,9 @@ def _scoped_files(all_files, part_yaml, budget=None, generic=None):
     # they cannot tell one part's pages from another's.
     wanted = _tokens(part_yaml) - (generic or set())
     selected = {path: all_files[path] for path in CORE_FILES if path in all_files}
+    for path in names:
+        if path not in selected and _LANDMARK.search(all_files[path]):
+            selected[path] = all_files[path]
     used = sum(len(text) for text in selected.values())
     ranked = sorted(((-len(wanted & _file_signature(path, all_files[path])), path)
         for path in names if path not in selected))

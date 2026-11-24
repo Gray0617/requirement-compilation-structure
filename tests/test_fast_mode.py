@@ -305,6 +305,15 @@ class ScopedExistingFiles(unittest.TestCase):
         self.assertNotIn("frontend/src/pages/Billing.tsx", selected)
         self.assertEqual(list(index), ["frontend/src/pages/Billing.tsx"])
 
+    def test_landmark_files_travel_even_when_they_do_not_match(self):
+        banner = "export function Banner() { return <header><span>Brand</span></header>; }"
+        files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/store.ts": "b" * 40,
+            "frontend/src/components/Banner.tsx": banner,
+            "frontend/src/pages/Billing.tsx": "x" * 40}
+        selected, index = _scoped_files(files, self.part, budget=130)
+        self.assertIn("frontend/src/components/Banner.tsx", selected)
+        self.assertNotIn("frontend/src/components/Banner.tsx", index)
+
     def test_compiler_owned_files_are_never_sent_or_indexed(self):
         files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/main.tsx": "m" * 40,
             "frontend/src/pages/Billing.tsx": "b" * 40}
