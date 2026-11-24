@@ -47,9 +47,13 @@ This is a self-contained web application. Follow these rules:
   and role=status, set aria-label to the exact name stated by the requirement.
   Use <nav aria-label="..."> for a named navigation and
   <section role="region" aria-label="..."> for named regions.
-- A role=status live message must also set aria-label to its exact visible
-  message (for example aria-label="Note archived" or aria-label="Action undone").
-  Tests locate status regions by role and name; visible text alone is not enough.
+- A role=status element must set aria-label to the exact status name the
+  requirement states (for example "Profile update" or "Note archived"). When
+  the requirement quotes the message itself as that name, the visible text is
+  the same message. When the requirement gives a separate status name, render
+  the required feedback sentence (for example "Your information has been
+  updated") as the element's visible text; never render only the label as the
+  text. Tests locate the status by role and name and then assert its text.
 - When a status message offers an action (for example "Note archived" with
   "Undo"), render the message and the action button as descendants of ONE element
   with role="status" and the exact aria-label. Do not put the status role on a
@@ -116,6 +120,11 @@ This is a self-contained web application. Follow these rules:
   example C) inside a region filters a list, render that selector as buttons
   inside the region, one per letter with the accessible name exactly the
   letter, and show the matching entries after the click.
+- When the requirement calls a value or amount "named" (for example "Cart rows
+  expose named Unit price and Subtotal amounts"), render each such value as its
+  own element with role="region" and aria-label equal to the exact name,
+  containing the amount as visible text. A <dt>, <span> or plain paragraph
+  label does not satisfy getByRole('region', { name }).
 - When a dialog or sub-view reuses a label that also names a region (for
   example a "Login password" region on Account security and a "Login password"
   field inside the Verify identity dialog), render the dialog view INSTEAD of
@@ -148,7 +157,10 @@ This is a self-contained web application. Follow these rules:
   trailing period to a quoted sentence or message; the quoted string is the
   complete text. Do not append extra nouns either: a quoted "Baggage allowance"
   must not become "Baggage allowance notices", and a quoted "Power banks" stays
-  "Power banks".
+  "Power banks". When filling placeholders in a quoted template such as
+  "Showing <start>-<end> of <total> item(s)", keep the literal surrounding text
+  exactly, including suffixes and separators; do not simplify "item(s)" to
+  "items".
 - Keep each role+accessible-name pair unique on a page unless the requirement
   explicitly repeats it in a list, table or item row. In particular, do not repeat
   a navigation link/button in the page body or breadcrumb with the same name:
@@ -621,7 +633,8 @@ def _seed_accounts(text):
     """
     accounts = {}
     for match in _SEED_LINE.finditer(text):
-        if "account" not in match.group(1).lower():
+        label = match.group(1).lower()
+        if not any(word in label for word in ("account", "customer", "user")):
             continue
         try:
             value = json.loads(match.group(2))
