@@ -1,5 +1,6 @@
 """Speed-first switches and deterministic DDL lowering."""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,9 +14,9 @@ from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _failure_budget,
-    _maybe_seed_repair, _request_part, _role_contracts, _scoped_files, _seed_accounts,
-    _seed_gaps, _shell_rewrite, _split_group, _valid_files, role_contracts_enabled,
-    should_ultra_fast)
+    _maybe_seed_repair, _request_part, _resume_state, _role_contracts, _scoped_files,
+    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _valid_files,
+    role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -345,6 +346,40 @@ class ChunkReport(unittest.TestCase):
     def test_failed_groups_are_partial_even_without_skips(self):
         report = _chunk_report([["a"]], [["b"]], [], 2, False, {})
         self.assertEqual(report["status"], "PARTIAL")
+
+
+class ResumingInterruptedPass(unittest.TestCase):
+    def setUp(self):
+        self.root = TemporaryDirectory()
+        self.arc = Path(self.root.name) / ".arc"
+        self.output = Path(self.root.name)
+        self.arc.mkdir()
+        (self.output / "frontend/src").mkdir(parents=True)
+        (self.output / "frontend/src/App.tsx").write_text("export default () => null;")
+        (self.arc / "ultra_fast.json").write_text(json.dumps({
+            "status": "RUNNING", "mode": "chunked", "parts": [["REQ-1.1"], ["REQ-1.2"]]}))
+
+    def tearDown(self):
+        self.root.cleanup()
+
+    def test_interrupted_chunked_pass_resumes_completed_leaves(self):
+        files, done = _resume_state(self.arc, self.output, True)
+        self.assertEqual(done, {"REQ-1.1", "REQ-1.2"})
+        self.assertIn("frontend/src/App.tsx", files)
+
+    def test_a_finished_pass_is_not_resumed(self):
+        (self.arc / "ultra_fast.json").write_text(json.dumps({
+            "status": "GREEN", "mode": "chunked", "parts": [["REQ-1.1"]]}))
+        self.assertEqual(_resume_state(self.arc, self.output, True), ({}, set()))
+
+    def test_single_pass_and_opt_out_never_resume(self):
+        self.assertEqual(_resume_state(self.arc, self.output, False), ({}, set()))
+        with patch.dict(os.environ, {"ULTRA_FAST_RESUME": "0"}):
+            self.assertEqual(_resume_state(self.arc, self.output, True), ({}, set()))
+
+    def test_missing_or_broken_report_starts_fresh(self):
+        (self.arc / "ultra_fast.json").write_text("not json")
+        self.assertEqual(_resume_state(self.arc, self.output, True), ({}, set()))
 
 
 class ShellRewriteGuard(unittest.TestCase):

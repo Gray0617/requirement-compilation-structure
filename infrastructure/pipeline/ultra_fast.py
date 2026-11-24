@@ -587,10 +587,11 @@ def _failure_budget():
 
 
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
-        accounts):
+        accounts, done=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
-    queue = list(_chunks(tree))
+    done = done or set()
+    queue = [group for group in _chunks(tree) if not set(group) <= done]
     initial_total = len(queue)
     max_attempts, time_budget = _chunk_budget()
     max_failures = _failure_budget()
@@ -1018,6 +1019,29 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
     return report
 
 
+def _resume_state(arc_dir, output, chunked):
+    """Return (existing files, completed leaves) for an interrupted chunked pass.
+
+    A reboot or a killed process used to throw away every generated group even
+    though the files were already written and building. Resuming keeps them and
+    regenerates only the groups that never finished.
+    """
+    disabled = {"0", "false", "no", "off"}
+    if not chunked or os.getenv("ULTRA_FAST_RESUME", "1").strip().lower() in disabled:
+        return {}, set()
+    try:
+        report = json.loads((arc_dir / "ultra_fast.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, set()
+    if report.get("mode") != "chunked" or report.get("status") not in {"RUNNING", "PARTIAL"}:
+        return {}, set()
+    done = {leaf for group in report.get("parts", []) or [] for leaf in group}
+    files = _source_files(output)
+    if not done or not files:
+        return {}, set()
+    return files, done
+
+
 def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: bool = False) -> dict:
     """Prefer one complete response; fall back to 4-leaf continuation groups."""
     source = input_dir / "requirements.yaml"
@@ -1053,8 +1077,14 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
     else:
         console.show("Ultra-fast | Large requirements; using 4-leaf continuation groups",
             f"{len(tree.leaves)} leaves, {len(requirements):,} characters")
+    existing, done = _resume_state(arc_dir, output, len(requirements) > single_char_limit)
+    if done:
+        console.show("Ultra-fast | Resuming interrupted chunked pass",
+            f"{len(done)} requirement leaves already generated; "
+            f"{len(existing)} existing files preserved.")
+        files = existing
     report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console,
-        files, accounts)
+        files, accounts, done)
     report = _maybe_refine(model, requirements, output, arc_dir, console, report,
         len(tree.leaves))
     return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)
