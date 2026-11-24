@@ -137,6 +137,16 @@ This is a self-contained web application. Follow these rules:
   a seed value "cotton" must stay "cotton", not "Cotton"; "Men" stays "Men".
   Category pages must also include the category's exact name in their
   description text.
+- Never give a region or other aria-label container the same accessible name as
+  a form field label on the same page. getByLabel matches named regions as well
+  as fields, so a region "Your Answer" plus a field labelled "Your Answer"
+  resolves to two elements and every fill fails in strict mode. Name the
+  container differently (for example "Answer form").
+- When a summary or list entry shows a referenced title, tag, user or identity
+  that a scenario clicks, render that reference as role=link or role=button
+  with the exact visible name. Do not render it as static text; tests click
+  title and tag references inside question summaries, activity and history
+  lists.
 - When a dialog or sub-view reuses a label that also names a region (for
   example a "Login password" region on Account security and a "Login password"
   field inside the Verify identity dialog), render the dialog view INSTEAD of
