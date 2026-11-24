@@ -137,6 +137,12 @@ This is a self-contained web application. Follow these rules:
   a seed value "cotton" must stay "cotton", not "Cotton"; "Men" stays "Men".
   Category pages must also include the category's exact name in their
   description text.
+- Never let one field be both a scalar count and a record collection. Seed
+  records often carry numeric counts (for example a question's "answers": 0 or
+  "comments": 2). Store the records under a distinct key (answer_records,
+  comment_records) and keep the numeric seed field as the derived count; do not
+  treat the number as an array or replace it with an array later, or records
+  render twice and counts break.
 - Never give a region or other aria-label container the same accessible name as
   a form field label on the same page. getByLabel matches named regions as well
   as fields, so a region "Your Answer" plus a field labelled "Your Answer"
@@ -468,6 +474,12 @@ def _split_group(leaf_ids):
     return [leaf_ids[:middle], leaf_ids[middle:]]
 
 
+def _timeout_error(error):
+    """True when the failure is a read/request timeout rather than a bad response."""
+    text = str(error).lower()
+    return "timed out" in text or "timeout" in text
+
+
 def _chunk_budget():
     """Return (model attempts, wall seconds) for one chunked generation."""
     def number(name, default):
@@ -526,8 +538,15 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         try:
             files = _request_part(model, prompt, payload, require_app=not all_files)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-            # A slow response near the proxy ceiling is often transient; retry
-            # the same group once before splitting it.
+            smaller = _split_group(leaf_ids)
+            if _timeout_error(error) and smaller:
+                # Retrying the same oversized group would wait another full
+                # timeout; split it now so progress continues.
+                queue = smaller + queue
+                console.show(f"Ultra-fast | Part {part}/{total} timed out; split into "
+                    f"{len(smaller)} smaller groups", str(error)[:400])
+                continue
+            # Other failures are often transient; retry the same group once.
             console.show(f"Ultra-fast | Part {part}/{total} failed; retrying once",
                 str(error)[:1000])
             try:
