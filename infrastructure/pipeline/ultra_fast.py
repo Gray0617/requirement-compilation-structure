@@ -124,7 +124,19 @@ This is a self-contained web application. Follow these rules:
   expose named Unit price and Subtotal amounts"), render each such value as its
   own element with role="region" and aria-label equal to the exact name,
   containing the amount as visible text. A <dt>, <span> or plain paragraph
-  label does not satisfy getByRole('region', { name }).
+  label does not satisfy getByRole('region', { name }). Apply this everywhere
+  the value appears: cart summary, cart rows, quick-view dialogs, order-history
+  rows and product pages (Unit price, Subtotal, Sale price, Shipping, Discount,
+  Total).
+- Deleting an item must take effect on that Delete click: the item disappears
+  and the list with its create action returns. If a confirmation is required,
+  use the browser's native window.confirm (tests accept it) -- unless the
+  requirement explicitly names a confirmation dialog and its buttons, in which
+  case render that dialog with those exact button names.
+- Copy fixture strings exactly, including capitalization and punctuation:
+  a seed value "cotton" must stay "cotton", not "Cotton"; "Men" stays "Men".
+  Category pages must also include the category's exact name in their
+  description text.
 - When a dialog or sub-view reuses a label that also names a region (for
   example a "Login password" region on Account security and a "Login password"
   field inside the Verify identity dialog), render the dialog view INSTEAD of
