@@ -796,6 +796,9 @@ def refine_application(model, requirements, output, arc_dir, console):
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
         "role_contracts": contracts}
+    previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
+    os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
+        max(int(previous_timeout or 0), 600))
     try:
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements)), payload,
@@ -803,6 +806,11 @@ def refine_application(model, requirements, output, arc_dir, console):
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
         return {"status": "SKIPPED", "error": str(error)[:1000]}
+    finally:
+        if previous_timeout is None:
+            os.environ.pop("FAST_MODEL_TIMEOUT_SECONDS", None)
+        else:
+            os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = previous_timeout
     if not files:
         return {"status": "SKIPPED", "reason": "no files returned"}
     _write(files, output)
