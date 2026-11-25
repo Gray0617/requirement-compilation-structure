@@ -11,6 +11,7 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
     clamp_turns, fast_mode, model_timeout_seconds, skip_generated_tests,
     skip_independent_acceptance, ultra_fast_mode)
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
+from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _failure_budget,
@@ -18,6 +19,47 @@ from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _f
     _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
+
+
+class NewRequirementPackSchema(unittest.TestCase):
+    """2026-11 packs omit scenario/step ids and use keyword/content steps."""
+
+    pack = {"id": "ROOT", "name": "Root", "children": [{"id": "REQ-1-1-1", "name": "Register",
+        "scenarios": [{"name": "REQ-1-1-1: Register a new account",
+            "steps": [{"keyword": "GIVEN", "content": "the visitor opens the page"},
+                {"keyword": "THEN", "content": "the account is created"}]}]}]}
+
+    def test_derives_ids_and_maps_keyword_steps(self):
+        tree = RequirementTree(self.pack)
+        self.assertEqual(tree.leaves, ["REQ-1-1-1"])
+        steps = list(tree.steps)
+        self.assertEqual(steps, ["REQ-1-1-1-STEP1", "REQ-1-1-1-STEP2"])
+        text = tree.concatenated_steps("REQ-1-1-1")
+        self.assertIn("Scenario REQ-1-1-1: Register a new account", text)
+        self.assertIn("Given: the visitor opens the page", text)
+        self.assertIn("Then: the account is created", text)
+
+    def test_declared_ids_still_win(self):
+        pack = {"id": "ROOT", "children": [{"id": "REQ-1", "scenarios": [{"id": "SC-1",
+            "steps": [{"id": "S-1", "Given": "legacy step"}]}]}]}
+        tree = RequirementTree(pack)
+        self.assertEqual(list(tree.steps), ["S-1"])
+        self.assertIn("legacy step", tree.concatenated_steps("REQ-1"))
+
+
+class RunnerDetection(unittest.TestCase):
+    def test_runner_mount_detection(self):
+        from infrastructure.shared.agent import budgets
+        with TemporaryDirectory() as root:
+            with patch.dict(os.environ, {}, clear=True):
+                with patch.object(budgets, "RUNNER_PATHS", (root,)):
+                    self.assertTrue(fast_mode())
+
+    def test_absent_runner_mount_stays_quality(self):
+        from infrastructure.shared.agent import budgets
+        with patch.dict(os.environ, {}, clear=True):
+            with patch.object(budgets, "RUNNER_PATHS", ("Z:/no/such/path",)):
+                self.assertFalse(fast_mode())
 
 
 class FastModeFlags(unittest.TestCase):

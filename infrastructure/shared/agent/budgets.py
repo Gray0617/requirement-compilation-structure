@@ -7,6 +7,12 @@ task can be tightened without another code change.
 """
 
 import os
+from pathlib import Path
+
+# The runner mounts the requirement copy and the workspace at fixed paths whatever
+# variables it injects. 2026-11-25 runs passed paths as arguments only, so the
+# compiler silently fell back to the slow staged pipeline inside the container.
+RUNNER_PATHS = ("/tmp/arcbench", "/workspace/template")
 
 
 def _flag(value: str | None) -> bool | None:
@@ -21,9 +27,10 @@ def fast_mode() -> bool:
     if configured is not None:
         return configured
     # The ARC-Bench runner always injects these paths. Local invocations do not.
-    return bool(os.getenv("ARCBENCH_OUTPUT_DIR", "").strip()
-        or os.getenv("ARCBENCH_TASK_DIR", "").strip()
-        or os.getenv("ARCBENCH_PROJECT_DIR", "").strip())
+    if any(os.getenv(name, "").strip() for name in ("ARCBENCH_OUTPUT_DIR", "ARCBENCH_TASK_DIR",
+            "ARCBENCH_PROJECT_DIR", "ARCBENCH_RUNNER")):
+        return True
+    return any(Path(path).exists() for path in RUNNER_PATHS)
 
 
 def _positive(name: str, default: int) -> int:
