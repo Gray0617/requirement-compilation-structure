@@ -14,11 +14,33 @@ from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
-from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _failure_budget,
-    _maybe_seed_repair, _part_reasoning, _request_part, _resume_state, _role_contracts,
-    _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
-    _valid_files, role_contracts_enabled, should_ultra_fast)
+from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _chunks,
+    _failure_budget, _maybe_seed_repair, _part_reasoning, _request_part, _resume_state,
+    _role_contracts, _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite,
+    _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
+
+
+class StepDenseChunking(unittest.TestCase):
+    class Tree:
+        def __init__(self, leaves, steps):
+            self.leaves = leaves
+            self.own_steps = {leaf: list(range(count)) for leaf, count in zip(leaves, steps)}
+
+    def test_sparse_packs_keep_four_leaves(self):
+        tree = self.Tree(["A", "B", "C", "D", "E"], [1, 2, 1, 2, 1])
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_chunks(tree), [["A", "B", "C", "D"], ["E"]])
+
+    def test_dense_packs_split_on_the_step_budget(self):
+        tree = self.Tree(["A", "B", "C", "D"], [12, 12, 12, 12])
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_chunks(tree), [["A", "B"], ["C", "D"]])
+
+    def test_one_dense_leaf_still_gets_its_own_group(self):
+        tree = self.Tree(["A", "B"], [40, 3])
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_chunks(tree), [["A"], ["B"]])
 
 
 class NewRequirementPackSchema(unittest.TestCase):

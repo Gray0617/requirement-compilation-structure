@@ -365,8 +365,27 @@ def _part_yaml(root, nodes, leaf_ids):
 
 
 def _chunks(tree):
+    """Group leaves by count and by how much behaviour each leaf carries.
+
+    The Sheet pack has 12.5 steps per leaf against 1.3-3.4 for every other pack,
+    so a four-leaf group asked for ~50 behaviours at once and the model
+    implemented two of them. A step budget keeps dense packs on smaller groups
+    while leaving the older packs on four leaves.
+    """
     size = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES", "4")))
-    return [tree.leaves[index:index + size] for index in range(0, len(tree.leaves), size)]
+    step_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_STEPS", "25") or 25))
+    own_steps = getattr(tree, "own_steps", {}) or {}
+    groups, current, steps = [], [], 0
+    for leaf in tree.leaves:
+        leaf_steps = len(own_steps.get(leaf, []) or [])
+        if current and (len(current) >= size or steps + leaf_steps > step_cap):
+            groups.append(current)
+            current, steps = [], 0
+        current.append(leaf)
+        steps += leaf_steps
+    if current:
+        groups.append(current)
+    return groups
 
 
 CORE_FILES = ("frontend/src/App.tsx", "frontend/src/store.ts", "frontend/src/store.tsx")
