@@ -14,9 +14,9 @@ from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _failure_budget,
-    _maybe_seed_repair, _request_part, _resume_state, _role_contracts, _scoped_files,
-    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _valid_files,
-    role_contracts_enabled, should_ultra_fast)
+    _maybe_seed_repair, _part_reasoning, _request_part, _resume_state, _role_contracts,
+    _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
+    _valid_files, role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -330,6 +330,18 @@ class ScopedExistingFiles(unittest.TestCase):
         self.assertEqual(selected, {"frontend/src/App.tsx": "a" * 40,
             "frontend/src/store.tsx": "b" * 40})
         self.assertIn("frontend/src/pages/QuestionPage.tsx", index)
+
+
+class ChunkReasoning(unittest.TestCase):
+    def test_scaffold_and_default_keep_the_configured_reasoning(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(_part_reasoning(1))
+            self.assertIsNone(_part_reasoning(2))
+
+    def test_later_chunks_can_override_reasoning(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_CHUNK_REASONING": "none"}, clear=True):
+            self.assertIsNone(_part_reasoning(1))
+            self.assertEqual(_part_reasoning(2), "none")
 
 
 class ChunkReport(unittest.TestCase):

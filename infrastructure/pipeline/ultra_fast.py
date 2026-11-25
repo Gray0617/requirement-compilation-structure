@@ -474,10 +474,22 @@ def _reasoning(model):
     return value.strip().lower() if isinstance(value, str) and value.strip().lower() in supported else "low"
 
 
-def _request_part(model, prompt, payload, require_app):
+def _part_reasoning(part):
+    """Reasoning mode for one chunk (None keeps the configured default).
+
+    Output tokens dominate cost and reasoning is about half of them. A chunk
+    that only extends an existing, building application is mostly mechanical;
+    the scaffold (part 1) and the refine pass keep thinking.
+    """
+    if part <= 1:
+        return None
+    return os.getenv("ULTRA_FAST_CHUNK_REASONING", "").strip().lower() or None
+
+
+def _request_part(model, prompt, payload, require_app, reasoning=None):
     """Request one file map, retrying once on a malformed response."""
     response = None
-    reasoning = _reasoning(model)
+    reasoning = reasoning or _reasoning(model)
     try:
         response = model.generate_json(prompt, payload, temperature=0.0,
             reasoning=reasoning)
@@ -632,10 +644,12 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 payload["existing_file_index"] = index
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total))
+        part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
         try:
-            files = _request_part(model, prompt, payload, require_app=not all_files)
+            files = _request_part(model, prompt, payload, require_app=not all_files,
+                reasoning=part_reasoning)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             smaller = _split_group(leaf_ids)
             if _timeout_error(error) and smaller:
@@ -649,7 +663,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             console.show(f"Ultra-fast | Part {part}/{total} failed; retrying once",
                 str(error)[:1000])
             try:
-                files = _request_part(model, prompt, payload, require_app=not all_files)
+                files = _request_part(model, prompt, payload, require_app=not all_files,
+                    reasoning=part_reasoning)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as retry:
                 smaller = _split_group(leaf_ids)
                 if smaller:
@@ -685,7 +700,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 "frontend/src/components and return only those files. Preserve "
                 "every existing route and feature.")}
             try:
-                retried = _request_part(model, prompt, payload, require_app=False)
+                retried = _request_part(model, prompt, payload, require_app=False,
+                    reasoning=part_reasoning)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
                 retried = None
             if retried and not _shell_rewrite(retried, bool(all_files)):
