@@ -16,7 +16,8 @@ from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
-    _part_reasoning, _request_part, _resume_state, _role_contracts, _scoped_files,
+    _duplicate_pages, _page_headings, _part_reasoning, _request_part, _resume_state,
+    _role_contracts, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
@@ -505,6 +506,36 @@ class ShellRewriteGuard(unittest.TestCase):
 
     def test_the_first_part_may_start_monolithic(self):
         self.assertFalse(_shell_rewrite({"frontend/src/App.tsx": "x"}, False))
+
+
+class PageIndex(unittest.TestCase):
+    def test_page_headings_name_each_page(self):
+        files = {
+            "frontend/src/pages/ProfilePage.tsx": "<main><h1>Personal center</h1></main>",
+            "frontend/src/pages/Orders.tsx": "<main><h1 className='t'>Orders</h1></main>",
+            "frontend/src/App.tsx": "<h1>Not a page</h1>",
+        }
+        self.assertEqual(_page_headings(files),
+            {"frontend/src/pages/ProfilePage.tsx": "Personal center",
+             "frontend/src/pages/Orders.tsx": "Orders"})
+
+    def test_heading_falls_back_to_the_file_name(self):
+        self.assertEqual(_page_headings({"frontend/src/pages/Vouchers.tsx": "<main/>"}),
+            {"frontend/src/pages/Vouchers.tsx": "Vouchers"})
+
+    def test_duplicate_headings_are_reported(self):
+        files = {
+            "frontend/src/pages/ProfilePage.tsx": "<h1>Personal center</h1>",
+            "frontend/src/pages/PersonalCenterPage.tsx": "<h1>Personal center</h1>",
+            "frontend/src/pages/Orders.tsx": "<h1>Orders</h1>",
+        }
+        self.assertEqual(_duplicate_pages(files),
+            {"personal center": ["frontend/src/pages/PersonalCenterPage.tsx",
+                "frontend/src/pages/ProfilePage.tsx"]})
+
+    def test_unique_headings_report_nothing(self):
+        self.assertEqual(_duplicate_pages(
+            {"frontend/src/pages/Orders.tsx": "<h1>Orders</h1>"}), {})
 
 
 class AdaptiveGroups(unittest.TestCase):

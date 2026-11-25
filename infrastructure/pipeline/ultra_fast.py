@@ -195,6 +195,38 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
+- A named region contains exactly the content the requirement assigns to it,
+  and tests scope every lookup to that element. (a) Every control the
+  requirement says the region displays must be a descendant of it: a "Question
+  feed"(role=region) that displays "Ask Question", Newest/Active ordering and
+  the question summaries must render those inside the single section carrying
+  role="region" aria-label="Question feed", not in a header row next to it; the
+  same holds for pagination, filter rows, per-record actions, empty states and
+  named counters. (b) Content the requirement assigns elsewhere must NOT be
+  inside it. In particular a creation form for the records a region lists (for
+  example "Your Answer"(role=textbox) with "Post Your Answer"(role=button) next
+  to an "Answers"(role=region) list) is a SIBLING of that region, never a
+  descendant: the textarea keeps the posted text, so a test scoping getByText to
+  the list region would match both the new record and the leftover draft. When
+  two pages show the same region, extract one component and reuse it.
+- Names with their own destination are links or buttons, never plain text. A
+  tag, a question or post title, a user name, a category, a named section entry
+  or a pagination step ("Next page") that the application can open must be an
+  <a href> (preferred) or a <button> whose accessible name is exactly that name;
+  tests match button-or-link and fail when the name exists only as a text node.
+  Plain text is correct only for values that have no destination of their own.
+  Repeated names inside separate records are expected and allowed; keep such
+  controls scoped to their record.
+- One destination has exactly one page. existing_pages lists every page file
+  already written with its heading; before writing a page, look for an existing
+  entry that serves the same URL and screen and EXTEND that file instead of
+  adding a second component. Splitting one screen across two pages makes the
+  router drop whichever half it does not import: a build with four personal
+  centre pages lost 15 of 152 tests, and routing to the other page recovered
+  those 15 while losing the 6 that needed the first. When two requirement
+  groups describe the same screen, implement their union on the single page
+  they already share. A list page and a detail page are different destinations
+  even when the requirement gives them a similar heading, so keep those apart.
 - A result, order or passenger table renders exactly one row per record, and
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
@@ -420,6 +452,39 @@ def _declarations(content, limit=8):
         if name not in names:
             names.append(name)
     return ", ".join(names[:limit])
+
+
+_H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S)
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _page_headings(files, limit=40):
+    """Destination headings already implemented, so a part extends instead of duplicating.
+
+    Measured 2026-11-25: one Ctrip build produced four personal-centre pages
+    (ProfilePage, PersonalCenterPage, MyInformationPage, ProfileInfoPage) and
+    the router used the one without the required "Common information" control;
+    routing to the other page recovered 15 of 152 tests but lost the 6 that
+    depended on the first. The union belongs on one page.
+    """
+    pages = {}
+    for path in sorted(files):
+        if not path.startswith("frontend/src/pages/"):
+            continue
+        match = _H1.search(files[path])
+        heading = _TAG.sub("", match.group(1)).strip() if match else ""
+        pages[path] = heading or path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if len(pages) >= limit:
+            break
+    return pages
+
+
+def _duplicate_pages(files):
+    """Headings implemented by more than one page file: the router can only use one."""
+    seen = {}
+    for path, heading in _page_headings(files).items():
+        seen.setdefault(heading.lower(), []).append(path)
+    return {heading: paths for heading, paths in seen.items() if len(paths) > 1}
 
 
 def _existing_budget():
@@ -666,6 +731,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             payload["existing_files"] = scoped
             if index:
                 payload["existing_file_index"] = index
+            payload["existing_pages"] = _page_headings(all_files)
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total))
         part_reasoning = _part_reasoning(part)
@@ -774,7 +840,7 @@ def _chunk_report(completed, failed, skipped, total, aborted, files):
     return {"status": "PARTIAL" if (failed or skipped) else "GREEN",
         "mode": "chunked", "parts": completed, "failed_parts": failed,
         "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
-        "files": sorted(files)}
+        "files": sorted(files), "duplicate_pages": _duplicate_pages(files)}
 
 
 def _required_placeholders(text):
@@ -960,6 +1026,7 @@ def refine_application(model, requirements, output, arc_dir, console):
     existing = _source_files(output)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     payload = {"requirements_yaml": requirements, "existing_files": existing,
+        "existing_pages": _page_headings(existing),
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
