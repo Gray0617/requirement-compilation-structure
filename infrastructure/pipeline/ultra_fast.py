@@ -407,6 +407,23 @@ def _part_yaml(root, nodes, leaf_ids):
     return yaml.safe_dump(subset, sort_keys=False, allow_unicode=True)
 
 
+def _timeout_action(leaf_ids, error, timed_out_groups):
+    """'retry' the same group on its first timeout, 'split' on the second, else None.
+
+    A timeout says the provider was slow, not that the group is too large.
+    Splitting on the first timeout doubled the queue (13 -> 17 parts) and the
+    extra parts then exhausted the time budget, leaving six requirement groups
+    unwritten (2026-11-25, SO build `so_rules2`).
+    """
+    if not _timeout_error(error) or not _split_group(leaf_ids):
+        return None
+    key = tuple(leaf_ids)
+    if key not in timed_out_groups:
+        timed_out_groups.add(key)
+        return "retry"
+    return "split"
+
+
 def _chunks(tree):
     """Group leaves by count and by how much behaviour each leaf carries.
 
@@ -749,6 +766,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     part, attempts, failures = 0, 0, 0
     aborted = False
     skipped = []
+    timed_out_groups = set()
     while queue:
         if attempts >= max_attempts:
             skipped = [list(group) for group in queue]
@@ -787,11 +805,15 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 reasoning=part_reasoning)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             smaller = _split_group(leaf_ids)
-            if _timeout_error(error) and smaller:
-                # Retrying the same oversized group would wait another full
-                # timeout; split it now so progress continues.
+            action = _timeout_action(leaf_ids, error, timed_out_groups)
+            if action == "retry":
+                queue.insert(0, leaf_ids)
+                console.show(f"Ultra-fast | Part {part}/{total} timed out; "
+                    "retrying the same group", str(error)[:400])
+                continue
+            if action == "split":
                 queue = smaller + queue
-                console.show(f"Ultra-fast | Part {part}/{total} timed out; split into "
+                console.show(f"Ultra-fast | Part {part}/{total} timed out twice; split into "
                     f"{len(smaller)} smaller groups", str(error)[:400])
                 continue
             # Other failures are often transient; retry the same group once.

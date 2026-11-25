@@ -18,7 +18,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
     _part_reasoning, _request_part, _resume_state, _role_contracts, _scoped_files,
-    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _valid_files,
+    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _timeout_action,
+    _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
@@ -555,6 +556,28 @@ class PageIndex(unittest.TestCase):
         self.assertEqual(_duplicate_controls(files), {"Contact mobile": [
             "frontend/src/components/BookingExtras.tsx",
             "frontend/src/components/BookingOrderForm.tsx"]})
+
+
+class TimeoutRecovery(unittest.TestCase):
+    def test_first_timeout_retries_the_same_group(self):
+        seen = set()
+        self.assertEqual(_timeout_action(["a", "b", "c", "d"],
+            RuntimeError("APITimeoutError: Request timed out."), seen), "retry")
+        self.assertEqual(seen, {("a", "b", "c", "d")})
+
+    def test_second_timeout_splits_the_group(self):
+        seen = set()
+        group = ["a", "b", "c", "d"]
+        _timeout_action(group, RuntimeError("Request timed out"), seen)
+        self.assertEqual(_timeout_action(group, RuntimeError("Request timed out"), seen),
+            "split")
+
+    def test_non_timeout_errors_are_not_handled_here(self):
+        self.assertIsNone(_timeout_action(["a", "b", "c", "d"],
+            ValueError("bad json"), set()))
+
+    def test_single_leaf_group_cannot_split(self):
+        self.assertIsNone(_timeout_action(["a"], RuntimeError("timed out"), set()))
 
 
 class AdaptiveGroups(unittest.TestCase):
