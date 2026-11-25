@@ -227,6 +227,12 @@ This is a self-contained web application. Follow these rules:
   groups describe the same screen, implement their union on the single page
   they already share. A list page and a detail page are different destinations
   even when the requirement gives them a similar heading, so keep those apart.
+  The same holds one level down: existing_controls lists the labelled fields
+  each page/component already renders. If a control such as "Contact mobile"
+  already exists on a screen, extend that component; never add a second control
+  with the same label, because the two render together and every
+  getByLabel(...).fill() becomes a strict-mode violation before any assertion
+  runs.
 - A result, order or passenger table renders exactly one row per record, and
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
@@ -477,6 +483,44 @@ def _page_headings(files, limit=40):
         if len(pages) >= limit:
             break
     return pages
+
+
+_LABEL = re.compile(r"<label[^>]*>(.*?)</label>", re.S)
+_ARIA = re.compile(r"aria-label=[\"']([^\"']{2,40})[\"']")
+
+
+def _control_labels(files, per_file=6, limit=60):
+    """Labelled controls each page/component already renders, so a part extends them.
+
+    Measured 2026-11-25: a Ctrip build had a "Contact mobile" field in three
+    components (BookingExtras, BookingOrderForm, BookingPanels); two of them
+    rendered together, so every getByLabel("Contact mobile") was a strict-mode
+    violation and 7 tests failed before their assertion ran.
+    """
+    out = {}
+    for path in sorted(files):
+        if not path.startswith(("frontend/src/pages/", "frontend/src/components/")):
+            continue
+        text = files[path]
+        labels = []
+        for raw in _LABEL.findall(text) + _ARIA.findall(text):
+            name = _TAG.sub("", raw).strip()
+            if name and name not in labels:
+                labels.append(name)
+        if labels:
+            out[path] = labels[:per_file]
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _duplicate_controls(files):
+    """Labels rendered by more than one file: rendered together, lookups go ambiguous."""
+    seen = {}
+    for path, labels in _control_labels(files, per_file=200).items():
+        for label in labels:
+            seen.setdefault(label, []).append(path)
+    return {label: paths for label, paths in seen.items() if len(paths) > 1}
 
 
 def _duplicate_pages(files):
@@ -732,6 +776,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             if index:
                 payload["existing_file_index"] = index
             payload["existing_pages"] = _page_headings(all_files)
+            payload["existing_controls"] = _control_labels(all_files)
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total))
         part_reasoning = _part_reasoning(part)
@@ -840,7 +885,8 @@ def _chunk_report(completed, failed, skipped, total, aborted, files):
     return {"status": "PARTIAL" if (failed or skipped) else "GREEN",
         "mode": "chunked", "parts": completed, "failed_parts": failed,
         "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
-        "files": sorted(files), "duplicate_pages": _duplicate_pages(files)}
+        "files": sorted(files), "duplicate_pages": _duplicate_pages(files),
+        "duplicate_controls": _duplicate_controls(files)}
 
 
 def _required_placeholders(text):
@@ -1027,6 +1073,7 @@ def refine_application(model, requirements, output, arc_dir, console):
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     payload = {"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
+        "existing_controls": _control_labels(existing),
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),

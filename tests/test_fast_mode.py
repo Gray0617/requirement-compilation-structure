@@ -16,8 +16,8 @@ from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
-    _duplicate_pages, _page_headings, _part_reasoning, _request_part, _resume_state,
-    _role_contracts, _scoped_files,
+    _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
+    _part_reasoning, _request_part, _resume_state, _role_contracts, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
@@ -536,6 +536,25 @@ class PageIndex(unittest.TestCase):
     def test_unique_headings_report_nothing(self):
         self.assertEqual(_duplicate_pages(
             {"frontend/src/pages/Orders.tsx": "<h1>Orders</h1>"}), {})
+
+    def test_control_labels_name_what_a_component_renders(self):
+        files = {
+            "frontend/src/components/BookingForm.tsx":
+                "<label htmlFor='a'>Contact mobile</label><input aria-label='Contact mobile'/>",
+            "frontend/src/App.tsx": "<label>Ignored</label>",
+        }
+        self.assertEqual(_control_labels(files),
+            {"frontend/src/components/BookingForm.tsx": ["Contact mobile"]})
+
+    def test_duplicate_controls_across_components_are_reported(self):
+        files = {
+            "frontend/src/components/BookingExtras.tsx": "<label>Contact mobile</label>",
+            "frontend/src/components/BookingOrderForm.tsx": "<label>Contact mobile</label>",
+            "frontend/src/components/BookingPanels.tsx": "<label>Departure date</label>",
+        }
+        self.assertEqual(_duplicate_controls(files), {"Contact mobile": [
+            "frontend/src/components/BookingExtras.tsx",
+            "frontend/src/components/BookingOrderForm.tsx"]})
 
 
 class AdaptiveGroups(unittest.TestCase):
