@@ -1043,9 +1043,11 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
     # only remaining chance to implement those requirement groups.
     if not enabled or leaf_count <= 8 or report.get("status") not in {"GREEN", "PARTIAL"}:
         return report
-    # A clean pass usually needs no full audit of the whole application; its
-    # refine call is ~14% of a large run's cost. Audit first, refine only when
-    # the audit names a gap (or when it cannot answer).
+    # Experimental and off by default. Measured 2026-11-25: on a PrestaShop
+    # build generated without refine the audit reported zero gaps, yet refine is
+    # worth 41 of 86 tests there (cart 0/7 → 6/7, checkout 0/13 → 13/13).
+    # Symbol names do not prove behaviour, so skipping refine on an audit pass
+    # is unsafe until a behaviour-level audit exists.
     if os.getenv("ULTRA_FAST_REFINE_AUDIT", "0").strip().lower() not in {"0", "false", "no", "off"} \
             and report.get("status") == "GREEN":
         gaps = _gap_audit(model, requirements, output, console)
