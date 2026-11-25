@@ -14,10 +14,11 @@ from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
-from infrastructure.pipeline.ultra_fast import (_chunk_budget, _chunk_report, _chunks,
-    _failure_budget, _maybe_seed_repair, _part_reasoning, _request_part, _resume_state,
-    _role_contracts, _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite,
-    _split_group, _valid_files, role_contracts_enabled, should_ultra_fast)
+from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
+    _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _part_reasoning, _request_part, _resume_state, _role_contracts, _scoped_files,
+    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _valid_files,
+    role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -406,6 +407,38 @@ class ChunkReasoning(unittest.TestCase):
         with patch.dict(os.environ, {"ULTRA_FAST_CHUNK_REASONING": "none"}, clear=True):
             self.assertIsNone(_part_reasoning(1))
             self.assertEqual(_part_reasoning(2), "none")
+
+
+class RefineAudit(unittest.TestCase):
+    def test_a_clean_pass_with_no_gaps_skips_refine(self):
+        self.assertTrue(_audit_says_complete({"failed_parts": [], "skipped_parts": []}, []))
+        self.assertTrue(_audit_says_complete({"failed_parts": []}, []))
+
+    def test_gaps_failed_parts_or_an_unknown_audit_keep_refine(self):
+        self.assertFalse(_audit_says_complete({}, ["REQ-4.1"]))
+        self.assertFalse(_audit_says_complete({"failed_parts": [["REQ-4.1"]]}, []))
+        self.assertFalse(_audit_says_complete({"skipped_parts": [["REQ-4.1"]]}, []))
+        self.assertFalse(_audit_says_complete({}, None))
+
+    def test_audit_reads_the_gap_list_and_ignores_blank_entries(self):
+        model = Mock()
+        model.generate_json.return_value = {"gaps": ["REQ-4.1", " ", "REQ-7.2"]}
+        console = Mock()
+        with TemporaryDirectory() as root:
+            output = Path(root)
+            (output / "frontend/src").mkdir(parents=True)
+            (output / "frontend/src/App.tsx").write_text("export function App() {}")
+            self.assertEqual(_gap_audit(model, "requirements", output, console), ["REQ-4.1", "REQ-7.2"])
+
+    def test_audit_failure_returns_unknown(self):
+        model = Mock()
+        model.generate_json.side_effect = ValueError("no json")
+        console = Mock()
+        with TemporaryDirectory() as root:
+            output = Path(root)
+            (output / "frontend/src").mkdir(parents=True)
+            (output / "frontend/src/App.tsx").write_text("export function App() {}")
+            self.assertIsNone(_gap_audit(model, "requirements", output, console))
 
 
 class ChunkReport(unittest.TestCase):

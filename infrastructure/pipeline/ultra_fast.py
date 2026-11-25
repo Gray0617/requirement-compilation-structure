@@ -997,6 +997,42 @@ def refine_application(model, requirements, output, arc_dir, console):
     return {"status": "GREEN", "changed": sorted(files)}
 
 
+AUDIT_SUFFIX = """
+
+GAP AUDIT: The application already builds and every planned part was generated.
+Compare requirements_yaml with implemented_files, whose values are the symbols
+each current file declares. List only requirement ids whose behaviour is clearly
+absent from those sources. Return exactly {"gaps": ["<requirement id>", ...]};
+return an empty list when every requirement is represented. Do not list a
+requirement merely because a symbol is named differently.
+"""
+
+
+def _gap_audit(model, requirements, output, console):
+    """Return requirement ids that look unimplemented, or None when unknown."""
+    sources = _source_files(output)
+    index = {path: _declarations(text) for path, text in sources.items()}
+    payload = {"requirements_yaml": requirements, "implemented_files": index,
+        "file_contract": _contract()}
+    try:
+        answer = model.generate_json(
+            _instructions({}, _shared_state(requirements)) + AUDIT_SUFFIX,
+            payload, temperature=0.0, reasoning="low")
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        console.show("Ultra-fast | Gap audit unavailable", str(error)[:400])
+        return None
+    gaps = answer.get("gaps") if isinstance(answer, dict) else None
+    if not isinstance(gaps, list):
+        return None
+    return [str(gap).strip() for gap in gaps if str(gap).strip()]
+
+
+def _audit_says_complete(report, gaps):
+    """True only for a clean, fully generated pass whose audit found no gap."""
+    return (gaps == [] and not report.get("failed_parts")
+        and not report.get("skipped_parts"))
+
+
 def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_count):
     if report.get("aborted"):
         report["refine"] = {"status": "SKIPPED", "reason": "upstream failures"}
@@ -1007,6 +1043,20 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
     # only remaining chance to implement those requirement groups.
     if not enabled or leaf_count <= 8 or report.get("status") not in {"GREEN", "PARTIAL"}:
         return report
+    # A clean pass usually needs no full audit of the whole application; its
+    # refine call is ~14% of a large run's cost. Audit first, refine only when
+    # the audit names a gap (or when it cannot answer).
+    if os.getenv("ULTRA_FAST_REFINE_AUDIT", "0").strip().lower() not in {"0", "false", "no", "off"} \
+            and report.get("status") == "GREEN":
+        gaps = _gap_audit(model, requirements, output, console)
+        report["refine_audit"] = {"gaps": gaps[:20], "count": len(gaps)} if gaps is not None \
+            else {"status": "UNAVAILABLE"}
+        if _audit_says_complete(report, gaps):
+            console.show("Ultra-fast | Refine skipped",
+                "Gap audit found no missing requirement in a complete pass.")
+            report["refine"] = {"status": "SKIPPED", "reason": "audit found no gaps"}
+            save_json(arc_dir / "ultra_fast.json", report)
+            return report
     result = refine_application(model, requirements, output, arc_dir, console)
     report["refine"] = result
     save_json(arc_dir / "ultra_fast.json", report)
