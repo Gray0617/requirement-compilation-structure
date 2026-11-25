@@ -195,6 +195,11 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
+- A result, order or passenger table renders exactly one row per record, and
+  that row's cells contain the record's identity (train number, order id, name,
+  title). Never split one record across several rows, never repeat the same
+  identity in two rows, and never move the identity into a row-spanning or
+  header cell. Tests read the identity from the cells of the record's own row.
 - seed_accounts may be supplied. Initialize every account on first load with every
   supplied field exactly (email, username, password, display_name, reputation,
   verified, passport, mobile, gender, passenger_type). Never rename, merge or omit
