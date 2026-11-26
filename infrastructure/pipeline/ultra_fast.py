@@ -510,18 +510,21 @@ def _declared_regions(requirements):
         # A sentence may name several regions ("... Add traveler(role=region) ...
         # Traveler list(role=region) ..."), so controls attach to the region
         # named just before them rather than to the only region in the sentence.
-        current = None
-        for match in _ROLE_DECL.finditer(sentence):
-            name, role = match.group(1).strip(), match.group(2).lower()
-            if role == "region":
-                current = name
-                out.setdefault(name, [])
-                continue
-            if not current or not name:
+        matches = [(m.group(1).strip(), m.group(2).lower(), m.start())
+            for m in _ROLE_DECL.finditer(sentence)]
+        regions = [(name, position) for name, role, position in matches if role == "region"]
+        for name in [region for region, _ in regions]:
+            out.setdefault(name, [])
+        for name, role, position in matches:
+            if role == "region" or not name:
                 continue
             if name in data or any(char in name for char in "<>{}"):
                 continue
-            bucket = out[current]
+            before = [region for region, place in regions if place < position]
+            target = before[-1] if before else (regions[0][0] if regions else None)
+            if not target:
+                continue
+            bucket = out[target]
             if name not in bucket:
                 bucket.append(name)
     return {name: controls for name, controls in out.items() if controls}
@@ -1163,7 +1166,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     # Advisory for now: the role probe still mixes in legitimate repeats of one
     # name on several screens, so it is reported and not yet sent to the model.
     report["role_findings"] = _role_findings(all_files, requirements)
-    report["region_findings"] = _region_findings(all_files, requirements)
+    report["region_findings"] = _region_findings(all_files, requirements, limit=12)
     save_json(arc_dir / "ultra_fast.json", report)
     return report
 
