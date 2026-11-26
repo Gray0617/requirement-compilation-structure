@@ -408,6 +408,120 @@ def _part_yaml(root, nodes, leaf_ids):
 
 
 _IMPORT_SPEC = re.compile(r"""(?:from\s+|import\()\s*['"]([^'"]+)['"]""")
+_ROLE_DECL = re.compile(r'"([^"]{2,60})"\s*\(\s*role\s*=\s*([a-z]+)\s*\)', re.I)
+_TAG_ROLE = {"a": "link", "button": "button", "textarea": "textbox", "select": "combobox",
+    "dialog": "dialog", "nav": "navigation", "header": "banner", "section": "region",
+    "h1": "heading", "h2": "heading", "h3": "heading", "li": "listitem", "form": "form",
+    "table": "table"}
+_INPUT_ROLE = {"checkbox": "checkbox", "radio": "radio", "submit": "button",
+    "button": "button", "search": "searchbox"}
+
+
+def _implicit_role(tag):
+    """The role a browser gives this opening tag, when it has one we map."""
+    name = re.match(r"<\s*([a-zA-Z][\w.]*)", tag)
+    if not name:
+        return None
+    kind = name.group(1).lower()
+    if kind == "input":
+        field = re.search(r"type\s*=\s*['\"](\w+)['\"]", tag)
+        return _INPUT_ROLE.get(field.group(1).lower() if field else "text", "textbox")
+    return _TAG_ROLE.get(kind)
+
+
+def _enclosing_tag(text, position):
+    """The opening tag whose content or attributes contain this position."""
+    start = text.rfind("<", 0, position)
+    while start != -1:
+        head = text[start + 1:start + 2]
+        if head.isalpha():
+            break
+        start = text.rfind("<", 0, start)
+    if start == -1:
+        return None
+    end = text.find(">", position)
+    return text[start:end + 1] if end != -1 else None
+
+
+def _labelled_role(text, label_tag):
+    """The role of the control a <label> points at, when we can resolve htmlFor."""
+    target = re.search(r"htmlFor\s*=\s*['\"]([\w-]+)['\"]", label_tag)
+    if not target:
+        return None
+    key = re.escape(target.group(1))
+    for pattern, role in ((rf"<select[^>]*id\s*=\s*['\"]{key}['\"]", "combobox"),
+            (rf"<input[^>]*type\s*=\s*['\"]checkbox['\"][^>]*id\s*=\s*['\"]{key}['\"]", "checkbox"),
+            (rf"<input[^>]*id\s*=\s*['\"]{key}['\"]", "textbox")):
+        if re.search(pattern, text):
+            return role
+    return None
+
+
+def _render_roles(text, name, ancestors=3):
+    """Roles the generated source gives to a control with this exact name.
+
+    A label is often wrapped (<button><span>Log in</span></button>), so the
+    immediate parent may have no role; walk up a few ancestors and stop at the
+    first one that still encloses the label.
+    """
+    roles = set()
+    patterns = (re.compile(r">\s*" + re.escape(name) + r"\s*<"),
+        re.compile(r"aria-label\s*=\s*['\"]" + re.escape(name) + r"['\"]"))
+    for pattern in patterns:
+        for match in pattern.finditer(text):
+            position = match.start()
+            for _ in range(ancestors):
+                tag = _enclosing_tag(text, position)
+                if not tag:
+                    break
+                name_match = re.match(r"<\s*([a-zA-Z][\w.]*)", tag)
+                role = _implicit_role(tag)
+                if role:
+                    roles.add(role)
+                    break
+                if not name_match:
+                    break
+                # Continue from just before this tag to find its parent.
+                start = text.rfind("<", 0, position)
+                if start <= 0:
+                    break
+                position = start
+    return roles
+
+
+def _role_findings(files, requirements, limit=8):
+    """Controls the requirement declares as one role but the source renders as another.
+
+    Measured 2026-11-27: a Ctrip build rendered "View details" as <a>, while the
+    hidden suite looks it up with getByRole('button'); the click waits forever
+    for a button that never appears, and four tests die at the 15 s test timeout
+    with no locator in the error.
+    """
+    roles_by_name = {}
+    for name, role in _ROLE_DECL.findall(requirements or ""):
+        name = name.strip()
+        if not name or any(char in name for char in "<>{}"):
+            continue
+        roles_by_name.setdefault(name, set()).add(role.lower())
+    # One name declared with two roles (a "Search" searchbox in the header and a
+    # "Search" button on a form) is context-dependent; judging it from one file
+    # only produces noise.
+    declared = {name: next(iter(roles)) for name, roles in roles_by_name.items()
+        if len(roles) == 1}
+    # A name may legitimately repeat on several screens ("Log in" is a header
+    # link and a form submit button), so judge the role across the whole app;
+    # only a role that appears nowhere can be called missing.
+    findings = []
+    for name, role in declared.items():
+        rendered = set()
+        for text in files.values():
+            rendered |= _render_roles(text, name)
+        if rendered and role not in rendered:
+            findings.append(f"{name!r} is declared role={role} but is rendered as "
+                + ", ".join(sorted(rendered)))
+            if len(findings) >= limit:
+                break
+    return findings
 
 
 def _static_findings(files, limit=8):
@@ -955,6 +1069,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     if final["returncode"]:
         raise ValueError("Ultra-fast generation did not produce a building application")
     report = _chunk_report(completed, failed, skipped, total, aborted, all_files)
+    # Advisory for now: the role probe still mixes in legitimate repeats of one
+    # name on several screens, so it is reported and not yet sent to the model.
+    report["role_findings"] = _role_findings(all_files, requirements)
     save_json(arc_dir / "ultra_fast.json", report)
     return report
 

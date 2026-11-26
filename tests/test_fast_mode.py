@@ -18,7 +18,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
     _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
-    _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
+    _role_findings, _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
@@ -599,6 +599,36 @@ class StaticFindings(unittest.TestCase):
     def test_a_clean_application_reports_nothing(self):
         files = {"frontend/src/components/Feed.tsx": "<h1>Feed</h1><label>Search</label>"}
         self.assertEqual(_static_findings(files), [])
+
+
+class RoleProbe(unittest.TestCase):
+    def test_a_link_where_the_requirement_wants_a_button_is_reported(self):
+        files = {"frontend/src/pages/Orders.tsx":
+            "<a href='/orders/1'>View details</a>"}
+        findings = _role_findings(files, '"View details"(role=button)')
+        self.assertEqual(len(findings), 1)
+        self.assertIn("link", findings[0])
+
+    def test_a_button_is_accepted_even_when_the_label_is_wrapped(self):
+        files = {"frontend/src/pages/Orders.tsx":
+            "<button type='button'><span>View details</span></button>"}
+        self.assertEqual(_role_findings(files, '"View details"(role=button)'), [])
+
+    def test_a_name_with_two_declared_roles_is_left_alone(self):
+        requirements = '"Search"(role=button) and the header "Search"(role=searchbox)'
+        files = {"frontend/src/App.tsx": "<input aria-label='Search'/>"}
+        self.assertEqual(_role_findings(files, requirements), [])
+
+    def test_a_role_rendered_somewhere_is_accepted(self):
+        files = {"frontend/src/App.tsx": "<a href='/x'>Log in</a>",
+            "frontend/src/pages/Login.tsx": "<button type='button'>Log in</button>"}
+        self.assertEqual(_role_findings(files, '"Log in"(role=button)'), [])
+
+    def test_a_label_resolves_to_its_select(self):
+        files = {"frontend/src/pages/Filters.tsx":
+            "<label htmlFor='cabin'>Cabin class</label>"
+            "<select id='cabin'><option>Economy</option></select>"}
+        self.assertEqual(_role_findings(files, '"Cabin class"(role=combobox)'), [])
 
 
 class TimeoutRecovery(unittest.TestCase):
