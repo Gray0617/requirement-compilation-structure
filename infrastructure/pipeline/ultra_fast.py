@@ -409,6 +409,7 @@ def _part_yaml(root, nodes, leaf_ids):
 
 _IMPORT_SPEC = re.compile(r"""(?:from\s+|import\()\s*['"]([^'"]+)['"]""")
 _ROLE_DECL = re.compile(r'"([^"]{2,60})"\s*\(\s*role\s*=\s*([a-z]+)\s*\)', re.I)
+_REGION_DECL = re.compile(r'"([^"]{2,60})"\s*\(\s*role\s*=\s*region\s*\)', re.I)
 _TAG_ROLE = {"a": "link", "button": "button", "textarea": "textbox", "select": "combobox",
     "dialog": "dialog", "nav": "navigation", "header": "banner", "section": "region",
     "h1": "heading", "h2": "heading", "h3": "heading", "li": "listitem", "form": "form",
@@ -487,6 +488,96 @@ def _render_roles(text, name, ancestors=3):
                     break
                 position = start
     return roles
+
+
+_REGION_OPEN = re.compile(r"<([A-Za-z][\w.]*)\b[^>]*\brole\s*=\s*['\"]region['\"][^>]*>")
+_STATIC_LABEL = re.compile(r"""aria-label\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+
+
+def _seed_values(requirements):
+    """Strings that come from seed data, which the source renders from a variable."""
+    values = set()
+    for match in _SEED_LINE.finditer(requirements or ""):
+        values.update(re.findall(r'"([^"]{2,80})"', match.group(2)))
+    return values
+
+
+def _declared_regions(requirements):
+    """Region name -> controls the requirement says that region shows."""
+    data = _seed_values(requirements)
+    out = {}
+    for sentence in re.split(r"(?<=[.\n])", requirements or ""):
+        # A sentence may name several regions ("... Add traveler(role=region) ...
+        # Traveler list(role=region) ..."), so controls attach to the region
+        # named just before them rather than to the only region in the sentence.
+        current = None
+        for match in _ROLE_DECL.finditer(sentence):
+            name, role = match.group(1).strip(), match.group(2).lower()
+            if role == "region":
+                current = name
+                out.setdefault(name, [])
+                continue
+            if not current or not name:
+                continue
+            if name in data or any(char in name for char in "<>{}"):
+                continue
+            bucket = out[current]
+            if name not in bucket:
+                bucket.append(name)
+    return {name: controls for name, controls in out.items() if controls}
+
+
+def _block_end(text, start, tag):
+    """Index of the closing tag that ends the element opened at start."""
+    pattern = re.compile(rf"</?{re.escape(tag)}\b", re.I)
+    depth = 0
+    for match in pattern.finditer(text, start):
+        if text[match.start():match.start() + 2] == "</":
+            depth -= 1
+            if depth <= 0:
+                return match.start()
+        else:
+            depth += 1
+    return len(text)
+
+
+def _region_blocks(text):
+    """(label, body) for each element the source renders as role=region."""
+    blocks = []
+    for match in _REGION_OPEN.finditer(text):
+        label = _STATIC_LABEL.search(match.group(0))
+        if not label:
+            continue  # aria-label built at runtime; cannot judge statically
+        name = (label.group(1) or label.group(2)).strip()
+        end = _block_end(text, match.start(), match.group(1))
+        blocks.append((name, text[match.start():end]))
+    return blocks
+
+
+def _region_findings(files, requirements, limit=8):
+    """Controls the requirement puts inside a named region that are not inside it.
+
+    Measured 2026-11-27: the "Add traveler" form labelled its field "Name" while
+    the requirement and the hidden suite ask for "Full name". The string exists
+    elsewhere in the app, so a whole-file search passes; only a region-scoped
+    check sees that the form is missing it, and the test that fills it dies at
+    its 15 s timeout.
+    """
+    declared = _declared_regions(requirements)
+    findings = []
+    for path in sorted(files):
+        for name, body in _region_blocks(files[path]):
+            controls = declared.get(name)
+            if not controls:
+                continue
+            for control in controls:
+                if any(char.isdigit() for char in control) or control in body:
+                    continue
+                findings.append(f"{path}: region {name!r} is missing required "
+                    f"control {control!r}")
+                if len(findings) >= limit:
+                    return findings
+    return findings
 
 
 def _role_findings(files, requirements, limit=8):
@@ -1072,6 +1163,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     # Advisory for now: the role probe still mixes in legitimate repeats of one
     # name on several screens, so it is reported and not yet sent to the model.
     report["role_findings"] = _role_findings(all_files, requirements)
+    report["region_findings"] = _region_findings(all_files, requirements)
     save_json(arc_dir / "ultra_fast.json", report)
     return report
 

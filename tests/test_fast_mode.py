@@ -18,7 +18,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
     _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
-    _role_findings, _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
+    _region_findings, _role_findings, _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
@@ -629,6 +629,33 @@ class RoleProbe(unittest.TestCase):
             "<label htmlFor='cabin'>Cabin class</label>"
             "<select id='cabin'><option>Economy</option></select>"}
         self.assertEqual(_role_findings(files, '"Cabin class"(role=combobox)'), [])
+
+
+class RegionProbe(unittest.TestCase):
+    REQUIREMENTS = ('"Add traveler"(role=region) with "Full name"(role=textbox), '
+        '"ID number"(role=textbox) and "Save traveler"(role=button).')
+
+    def test_a_control_outside_its_region_is_reported(self):
+        files = {"frontend/src/pages/Travelers.tsx":
+            "<section role='region' aria-label='Add traveler'>"
+            "<label>Name</label><input/><label>ID number</label><input/></section>"
+            "<button type='button'>Save traveler</button>"}
+        findings = _region_findings(files, self.REQUIREMENTS)
+        self.assertTrue(any("Full name" in finding for finding in findings))
+        self.assertTrue(any("Save traveler" in finding for finding in findings))
+        self.assertFalse(any("ID number" in finding for finding in findings))
+
+    def test_a_complete_region_reports_nothing(self):
+        files = {"frontend/src/pages/Travelers.tsx":
+            "<section role='region' aria-label='Add traveler'>"
+            "<label>Full name</label><input/><label>ID number</label><input/>"
+            "<button type='button'>Save traveler</button></section>"}
+        self.assertEqual(_region_findings(files, self.REQUIREMENTS), [])
+
+    def test_a_dynamic_region_label_is_skipped(self):
+        files = {"frontend/src/pages/Feed.tsx":
+            "<section role='region' aria-label={'Question ' + title}><p/></section>"}
+        self.assertEqual(_region_findings(files, self.REQUIREMENTS), [])
 
 
 class TimeoutRecovery(unittest.TestCase):
