@@ -17,9 +17,9 @@ from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
-    _part_reasoning, _request_part, _resume_state, _role_contracts, _scoped_files,
-    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group, _timeout_action,
-    _valid_files,
+    _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
+    _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
+    _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
@@ -556,6 +556,49 @@ class PageIndex(unittest.TestCase):
         self.assertEqual(_duplicate_controls(files), {"Contact mobile": [
             "frontend/src/components/BookingExtras.tsx",
             "frontend/src/components/BookingOrderForm.tsx"]})
+
+
+class PayloadOrder(unittest.TestCase):
+    def test_invariant_fields_come_before_the_varying_ones(self):
+        ordered = _payload({"requirements_yaml": "r", "existing_files": {},
+            "correction": {}, "seed_accounts": [], "file_contract": {}})
+        self.assertEqual(list(ordered),
+            ["file_contract", "seed_accounts", "requirements_yaml", "existing_files",
+             "correction"])
+
+    def test_unknown_fields_keep_their_own_order_after_known_ones(self):
+        ordered = _payload({"requirements_yaml": "r", "zzz": 1, "aaa": 2})
+        self.assertEqual(list(ordered), ["requirements_yaml", "zzz", "aaa"])
+
+
+class StaticFindings(unittest.TestCase):
+    def test_unimported_page_is_reported(self):
+        files = {"frontend/src/App.tsx": "import Orders from './pages/Orders';",
+            "frontend/src/pages/Orders.tsx": "<h1>Orders</h1>",
+            "frontend/src/pages/ProfilePage.tsx": "<h1>Profile</h1>"}
+        self.assertTrue(any("ProfilePage.tsx is never imported" in finding
+            for finding in _static_findings(files)))
+
+    def test_duplicate_heading_and_control_are_reported(self):
+        files = {
+            "frontend/src/pages/A.tsx": "<h1>Personal center</h1>",
+            "frontend/src/pages/B.tsx": "<h1>Personal center</h1>",
+            "frontend/src/components/One.tsx": "<label>Contact mobile</label>",
+            "frontend/src/components/Two.tsx": "<label>Contact mobile</label>"}
+        findings = " ".join(_static_findings(files))
+        self.assertIn("share the heading", findings)
+        self.assertIn("Contact mobile", findings)
+
+    def test_page_level_control_duplicates_are_not_reported(self):
+        files = {
+            "frontend/src/pages/Login.tsx": "<label>Verification code</label>",
+            "frontend/src/pages/Register.tsx": "<label>Verification code</label>"}
+        self.assertFalse(any("Verification code" in finding
+            for finding in _static_findings(files)))
+
+    def test_a_clean_application_reports_nothing(self):
+        files = {"frontend/src/components/Feed.tsx": "<h1>Feed</h1><label>Search</label>"}
+        self.assertEqual(_static_findings(files), [])
 
 
 class TimeoutRecovery(unittest.TestCase):

@@ -407,6 +407,55 @@ def _part_yaml(root, nodes, leaf_ids):
     return yaml.safe_dump(subset, sort_keys=False, allow_unicode=True)
 
 
+_IMPORT_SPEC = re.compile(r"""(?:from\s+|import\()\s*['"]([^'"]+)['"]""")
+
+
+def _static_findings(files, limit=8):
+    """Defects a reader can see without running anything.
+
+    Measured 2026-11-25: a Ctrip build had four personal-centre pages and three
+    "Contact mobile" fields; both classes cost tests and both are visible in the
+    source. Finding them here costs nothing, while finding them from a failed
+    suite costs a full generation or a paid run.
+    """
+    findings = []
+    specs = set()
+    for text in files.values():
+        specs.update(_IMPORT_SPEC.findall(text))
+    imported = {spec.rsplit("/", 1)[-1] for spec in specs}
+    for path in sorted(files):
+        if not path.startswith("frontend/src/pages/"):
+            continue
+        name = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if name not in imported:
+            findings.append(f"{path} is never imported, so no route can render it")
+    for heading, paths in _duplicate_pages(files).items():
+        findings.append(f"pages share the heading {heading!r}: " + ", ".join(sorted(paths)))
+    # Two pages usually render at different URLs; two components share a screen,
+    # so only component-level duplicates are worth reporting here.
+    for label, paths in _duplicate_controls(files, roots=("frontend/src/components/",)).items():
+        findings.append(f"control {label!r} is rendered by " + ", ".join(sorted(paths)))
+    return findings[:limit]
+
+
+def _payload(parts):
+    """Order a request payload with the invariant fields first.
+
+    The provider caches the longest common prefix of a prompt, and json.dumps
+    keeps insertion order, so a payload that starts with requirements_yaml
+    breaks the cache at the first field: nothing after it can be reused. The
+    file contract, seed accounts and placeholder list are identical for every
+    call in one run, so they travel first and the per-part text follows.
+    """
+    order = ("file_contract", "seed_accounts", "required_placeholders",
+        "implemented_files", "requirements_yaml", "role_contracts", "existing_files",
+        "existing_pages", "existing_controls", "missing_seed_accounts",
+        "known_issues", "correction")
+    ranked = {key: parts[key] for key in order if key in parts}
+    ranked.update({key: value for key, value in parts.items() if key not in ranked})
+    return ranked
+
+
 def _timeout_action(leaf_ids, error, timed_out_groups):
     """'retry' the same group on its first timeout, 'split' on the second, else None.
 
@@ -531,10 +580,12 @@ def _control_labels(files, per_file=6, limit=60):
     return out
 
 
-def _duplicate_controls(files):
+def _duplicate_controls(files, roots=("frontend/src/pages/", "frontend/src/components/")):
     """Labels rendered by more than one file: rendered together, lookups go ambiguous."""
     seen = {}
     for path, labels in _control_labels(files, per_file=200).items():
+        if roots and not path.startswith(roots):
+            continue
         for label in labels:
             seen.setdefault(label, []).append(path)
     return {label: paths for label, paths in seen.items() if len(paths) > 1}
@@ -659,10 +710,10 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     if build["returncode"] == 0:
         return build
     contracts = _role_contracts(requirements_yaml) if role_contracts_enabled() else {}
-    payload = {"requirements_yaml": requirements_yaml, "file_contract": _contract(),
+    payload = _payload({"requirements_yaml": requirements_yaml, "file_contract": _contract(),
         "existing_files": all_files, "seed_accounts": _seed_accounts(requirements_yaml),
         "role_contracts": contracts,
-        "correction": {"error": build["output"][-16000:]}}
+        "correction": {"error": build["output"][-16000:]}})
     try:
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements_yaml)) + REPAIR_SUFFIX,
@@ -679,8 +730,8 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
 
 def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts):
     """Try one file-map response; return (report, files) or (None, current_files)."""
-    payload = {"requirements_yaml": requirements, "file_contract": _contract(),
-        "seed_accounts": accounts, "role_contracts": contracts}
+    payload = _payload({"requirements_yaml": requirements, "file_contract": _contract(),
+        "seed_accounts": accounts, "role_contracts": contracts})
     try:
         files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
             payload, require_app=True)
@@ -767,6 +818,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     aborted = False
     skipped = []
     timed_out_groups = set()
+    known_issues = []
     while queue:
         if attempts >= max_attempts:
             skipped = [list(group) for group in queue]
@@ -795,6 +847,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 payload["existing_file_index"] = index
             payload["existing_pages"] = _page_headings(all_files)
             payload["existing_controls"] = _control_labels(all_files)
+            if known_issues:
+                payload["known_issues"] = known_issues
+            payload = _payload(payload)
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total))
         part_reasoning = _part_reasoning(part)
@@ -873,6 +928,12 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         all_files.update(files)
         failures = 0
         completed.append(leaf_ids)
+        # Carry source-visible defects into the next part instead of paying for a
+        # repair call or discovering them only when the hidden suite runs.
+        known_issues = _static_findings(all_files)
+        if known_issues:
+            console.show(f"Ultra-fast | Part {part}/{total} static findings",
+                "\n".join(known_issues))
         console.show(f"Ultra-fast | Generated {len(files)} files in part {part}/{total}",
             "\n".join(sorted(files)))
         build = _repair(model, output, arc_dir, all_files, part_yaml, part, total, console)
@@ -908,7 +969,8 @@ def _chunk_report(completed, failed, skipped, total, aborted, files):
         "mode": "chunked", "parts": completed, "failed_parts": failed,
         "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
         "files": sorted(files), "duplicate_pages": _duplicate_pages(files),
-        "duplicate_controls": _duplicate_controls(files)}
+        "duplicate_controls": _duplicate_controls(files),
+        "static_findings": _static_findings(files)}
 
 
 def _required_placeholders(text):
@@ -1093,13 +1155,14 @@ def refine_application(model, requirements, output, arc_dir, console):
     """One completeness pass over a building application; keep the base on failure."""
     existing = _source_files(output)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
-    payload = {"requirements_yaml": requirements, "existing_files": existing,
+    payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
+        "known_issues": _static_findings(existing),
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
-        "role_contracts": contracts}
+        "role_contracts": contracts})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
     os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
         max(int(previous_timeout or 0), 600))
@@ -1148,8 +1211,8 @@ def _gap_audit(model, requirements, output, console):
     """Return requirement ids that look unimplemented, or None when unknown."""
     sources = _source_files(output)
     index = {path: _declarations(text) for path, text in sources.items()}
-    payload = {"requirements_yaml": requirements, "implemented_files": index,
-        "file_contract": _contract()}
+    payload = _payload({"requirements_yaml": requirements, "implemented_files": index,
+        "file_contract": _contract()})
     try:
         answer = model.generate_json(
             _instructions({}, _shared_state(requirements)) + AUDIT_SUFFIX,
@@ -1214,9 +1277,9 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
         f"{len(gaps)}/{len(accounts)} need repair: " + ", ".join(gap["email"] for gap in gaps[:8]))
     existing = _source_files(output)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
-    payload = {"requirements_yaml": requirements, "existing_files": existing,
+    payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "file_contract": _contract(), "seed_accounts": accounts,
-        "role_contracts": contracts, "missing_seed_accounts": gaps}
+        "role_contracts": contracts, "missing_seed_accounts": gaps})
     try:
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements)) + SEED_REPAIR_SUFFIX,
