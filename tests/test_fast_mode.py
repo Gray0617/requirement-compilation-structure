@@ -16,7 +16,8 @@ from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
-    _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
+    _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
+    _page_headings,
     _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
     _instructions, _region_findings, _repair_files, _role_findings, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
@@ -570,6 +571,32 @@ class PayloadOrder(unittest.TestCase):
     def test_unknown_fields_keep_their_own_order_after_known_ones(self):
         ordered = _payload({"requirements_yaml": "r", "zzz": 1, "aaa": 2})
         self.assertEqual(list(ordered), ["requirements_yaml", "zzz", "aaa"])
+
+    def test_full_context_moves_the_file_map_ahead_of_the_part_text(self):
+        ordered = _payload({"requirements_yaml": "r", "existing_files": {},
+            "seed_accounts": [], "file_contract": {}}, full_context=True)
+        self.assertEqual(list(ordered),
+            ["file_contract", "seed_accounts", "existing_files", "requirements_yaml"])
+
+    def test_full_context_keeps_mutable_core_files_last(self):
+        files = {
+            "frontend/src/App.tsx": "app",
+            "frontend/src/pages/Questions.tsx": "q",
+            "frontend/src/store.ts": "s",
+            "frontend/src/pages/Tags.tsx": "t",
+        }
+        ordered, index = _full_context_files(files)
+        self.assertEqual(index, {})
+        self.assertEqual(list(ordered), ["frontend/src/pages/Questions.tsx",
+            "frontend/src/pages/Tags.tsx", "frontend/src/App.tsx",
+            "frontend/src/store.ts"])
+
+    def test_full_context_sends_every_file_until_the_character_cap(self):
+        files = {"frontend/src/pages/A.tsx": "a" * 600,
+            "frontend/src/pages/B.tsx": "b" * 600}
+        ordered, index = _full_context_files(files, limit=600)
+        self.assertEqual(list(ordered), ["frontend/src/pages/A.tsx"])
+        self.assertEqual(index, {"frontend/src/pages/B.tsx": ""})
 
 
 class StaticFindings(unittest.TestCase):

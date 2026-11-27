@@ -675,7 +675,7 @@ def _static_findings(files, limit=8):
     return findings[:limit]
 
 
-def _payload(parts):
+def _payload(parts, full_context=False):
     """Order a request payload with the invariant fields first.
 
     The provider caches the longest common prefix of a prompt, and json.dumps
@@ -683,14 +683,60 @@ def _payload(parts):
     breaks the cache at the first field: nothing after it can be reused. The
     file contract, seed accounts and placeholder list are identical for every
     call in one run, so they travel first and the per-part text follows.
+
+    Full-context chunks put the application map before the per-part fields;
+    otherwise the map sits behind requirements_yaml and can never hit the cache.
     """
-    order = ("file_contract", "seed_accounts", "required_placeholders",
-        "implemented_files", "requirements_yaml", "role_contracts", "existing_files",
-        "existing_pages", "existing_controls", "missing_seed_accounts",
-        "known_issues", "correction")
+    if full_context:
+        order = ("file_contract", "seed_accounts", "required_placeholders",
+            "existing_files", "existing_pages", "existing_controls",
+            "implemented_files", "requirements_yaml", "role_contracts",
+            "missing_seed_accounts", "known_issues", "correction")
+    else:
+        order = ("file_contract", "seed_accounts", "required_placeholders",
+            "implemented_files", "requirements_yaml", "role_contracts", "existing_files",
+            "existing_pages", "existing_controls", "missing_seed_accounts",
+            "known_issues", "correction")
     ranked = {key: parts[key] for key in order if key in parts}
     ranked.update({key: value for key, value in parts.items() if key not in ranked})
     return ranked
+
+
+# Files a later part is most likely to rewrite. They travel at the end of a
+# full-context map so a rewrite costs the shortest cacheable prefix.
+_MUTABLE_CORE = re.compile(r"(?:^|/)(?:App|store|router|session|styles|index)\.(?:tsx?|css)$")
+
+
+def _full_context_files(all_files, limit=None):
+    """Every source file, ordered so a growing map keeps the longest cached prefix.
+
+    dict insertion order is the order parts first wrote these files, so a later
+    part appends new files instead of inserting them mid-map; rewriting a page
+    then invalidates the cache only from that page's position onwards. Files
+    that parts rewrite most often travel last.
+
+    Measured 2026-11-27 (E9): repeating a large block is nearly free once the
+    provider caches it, while a payload that differs early costs full price.
+    """
+    if limit is None:
+        try:
+            limit = int(os.getenv("ULTRA_FAST_FULL_CONTEXT_CHARS", "240000"))
+        except ValueError:
+            limit = 240_000
+    names = [path for path in all_files if path not in COMPILER_OWNED]
+    mutable = [path for path in names if _MUTABLE_CORE.search(path)]
+    stable = [path for path in names if path not in set(mutable)]
+    ordered, used, index = {}, 0, {}
+    for path in stable:
+        size = len(all_files[path])
+        if used + size > limit:
+            index[path] = _declarations(all_files[path])
+            continue
+        ordered[path] = all_files[path]
+        used += size
+    for path in mutable:
+        ordered[path] = all_files[path]
+    return ordered, index
 
 
 def _timeout_action(leaf_ids, error, timed_out_groups):
@@ -1114,8 +1160,16 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": part_contracts}
+        full_context = _flag("ULTRA_FAST_FULL_CONTEXT", "0")
         if all_files:
-            scoped, index = _scoped_files(all_files, part_yaml, generic=generic)
+            if full_context:
+                # Scoped fragments hide the store/router a chunk should extend,
+                # so later chunks invent parallel modules (SO 8-leaf: each chunk
+                # grew its own lib/stackStore). Send the whole application and
+                # let the stable ordering above keep the repeated block cached.
+                scoped, index = _full_context_files(all_files)
+            else:
+                scoped, index = _scoped_files(all_files, part_yaml, generic=generic)
             payload["existing_files"] = scoped
             if index:
                 payload["existing_file_index"] = index
@@ -1124,7 +1178,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 payload["existing_controls"] = _control_labels(all_files)
             if known_issues and _flag("ULTRA_FAST_STATIC_ISSUES"):
                 payload["known_issues"] = known_issues
-            payload = _payload(payload)
+            payload = _payload(payload, full_context=full_context)
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total))
         part_reasoning = _part_reasoning(part)
