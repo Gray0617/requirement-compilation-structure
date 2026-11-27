@@ -24,6 +24,52 @@ from infrastructure.utils.files import read_source, save_json, save_text
 from infrastructure.utils.presentation.console import DemoConsole
 
 
+RULES_V2 = """- A named region contains exactly the content the requirement assigns to it,
+  and tests scope every lookup to that element. (a) Every control the
+  requirement says the region displays must be a descendant of it: a "Question
+  feed"(role=region) that displays "Ask Question", Newest/Active ordering and
+  the question summaries must render those inside the single section carrying
+  role="region" aria-label="Question feed", not in a header row next to it; the
+  same holds for pagination, filter rows, per-record actions, empty states and
+  named counters. (b) Content the requirement assigns elsewhere must NOT be
+  inside it. In particular a creation form for the records a region lists (for
+  example "Your Answer"(role=textbox) with "Post Your Answer"(role=button) next
+  to an "Answers"(role=region) list) is a SIBLING of that region, never a
+  descendant: the textarea keeps the posted text, so a test scoping getByText to
+  the list region would match both the new record and the leftover draft. When
+  two pages show the same region, extract one component and reuse it.
+- Names with their own destination are links or buttons, never plain text. A
+  tag, a question or post title, a user name, a category, a named section entry
+  or a pagination step ("Next page") that the application can open must be an
+  <a href> (preferred) or a <button> whose accessible name is exactly that name;
+  tests match button-or-link and fail when the name exists only as a text node.
+  Plain text is correct only for values that have no destination of their own.
+  Repeated names inside separate records are expected and allowed; keep such
+  controls scoped to their record.
+- One destination has exactly one page. existing_pages lists every page file
+  already written with its heading; before writing a page, look for an existing
+  entry that serves the same URL and screen and EXTEND that file instead of
+  adding a second component. Splitting one screen across two pages makes the
+  router drop whichever half it does not import: a build with four personal
+  centre pages lost 15 of 152 tests, and routing to the other page recovered
+  those 15 while losing the 6 that needed the first. When two requirement
+  groups describe the same screen, implement their union on the single page
+  they already share. A list page and a detail page are different destinations
+  even when the requirement gives them a similar heading, so keep those apart.
+  The same holds one level down: existing_controls lists the labelled fields
+  each page/component already renders. If a control such as "Contact mobile"
+  already exists on a screen, extend that component; never add a second control
+  with the same label, because the two render together and every
+  getByLabel(...).fill() becomes a strict-mode violation before any assertion
+  runs.
+- A control that opens a detail view or a dialog from inside a list or record
+  (for example "View details" on an order row) is a <button> unless the
+  requirement states another role. Tests look it up with getByRole('button');
+  rendering it as an <a> leaves the click waiting for an element that never
+  appears, and the test dies at its timeout with no locator in the error.
+  Reserve <a> for navigation entries and menu links the requirement names."""
+
+
 INSTRUCTIONS = """Build the complete application described by requirements_yaml in one response.
 Return exactly one JSON object:
 {"files": {"frontend/src/App.tsx": "...", "frontend/src/pages/...": "..."}}
@@ -195,50 +241,6 @@ This is a self-contained web application. Follow these rules:
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
-- A named region contains exactly the content the requirement assigns to it,
-  and tests scope every lookup to that element. (a) Every control the
-  requirement says the region displays must be a descendant of it: a "Question
-  feed"(role=region) that displays "Ask Question", Newest/Active ordering and
-  the question summaries must render those inside the single section carrying
-  role="region" aria-label="Question feed", not in a header row next to it; the
-  same holds for pagination, filter rows, per-record actions, empty states and
-  named counters. (b) Content the requirement assigns elsewhere must NOT be
-  inside it. In particular a creation form for the records a region lists (for
-  example "Your Answer"(role=textbox) with "Post Your Answer"(role=button) next
-  to an "Answers"(role=region) list) is a SIBLING of that region, never a
-  descendant: the textarea keeps the posted text, so a test scoping getByText to
-  the list region would match both the new record and the leftover draft. When
-  two pages show the same region, extract one component and reuse it.
-- Names with their own destination are links or buttons, never plain text. A
-  tag, a question or post title, a user name, a category, a named section entry
-  or a pagination step ("Next page") that the application can open must be an
-  <a href> (preferred) or a <button> whose accessible name is exactly that name;
-  tests match button-or-link and fail when the name exists only as a text node.
-  Plain text is correct only for values that have no destination of their own.
-  Repeated names inside separate records are expected and allowed; keep such
-  controls scoped to their record.
-- One destination has exactly one page. existing_pages lists every page file
-  already written with its heading; before writing a page, look for an existing
-  entry that serves the same URL and screen and EXTEND that file instead of
-  adding a second component. Splitting one screen across two pages makes the
-  router drop whichever half it does not import: a build with four personal
-  centre pages lost 15 of 152 tests, and routing to the other page recovered
-  those 15 while losing the 6 that needed the first. When two requirement
-  groups describe the same screen, implement their union on the single page
-  they already share. A list page and a detail page are different destinations
-  even when the requirement gives them a similar heading, so keep those apart.
-  The same holds one level down: existing_controls lists the labelled fields
-  each page/component already renders. If a control such as "Contact mobile"
-  already exists on a screen, extend that component; never add a second control
-  with the same label, because the two render together and every
-  getByLabel(...).fill() becomes a strict-mode violation before any assertion
-  runs.
-- A control that opens a detail view or a dialog from inside a list or record
-  (for example "View details" on an order row) is a <button> unless the
-  requirement states another role. Tests look it up with getByRole('button');
-  rendering it as an <a> leaves the click waiting for an element that never
-  appears, and the test dies at its timeout with no locator in the error.
-  Reserve <a> for navigation entries and menu links the requirement names.
 - A result, order or passenger table renders exactly one row per record, and
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
@@ -701,6 +703,8 @@ def _timeout_action(leaf_ids, error, timed_out_groups):
     """
     if not _timeout_error(error) or not _split_group(leaf_ids):
         return None
+    if not _flag("ULTRA_FAST_TIMEOUT_RETRY"):
+        return "split"
     key = tuple(leaf_ids)
     if key not in timed_out_groups:
         timed_out_groups.add(key)
@@ -1080,9 +1084,10 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             payload["existing_files"] = scoped
             if index:
                 payload["existing_file_index"] = index
-            payload["existing_pages"] = _page_headings(all_files)
-            payload["existing_controls"] = _control_labels(all_files)
-            if known_issues:
+            if _flag("ULTRA_FAST_PAGE_INDEX"):
+                payload["existing_pages"] = _page_headings(all_files)
+                payload["existing_controls"] = _control_labels(all_files)
+            if known_issues and _flag("ULTRA_FAST_STATIC_ISSUES"):
                 payload["known_issues"] = known_issues
             payload = _payload(payload)
         prompt = (_instructions(part_contracts, shared_state)
@@ -1192,8 +1197,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     report = _chunk_report(completed, failed, skipped, total, aborted, all_files)
     # Advisory for now: the role probe still mixes in legitimate repeats of one
     # name on several screens, so it is reported and not yet sent to the model.
-    report["role_findings"] = _role_findings(all_files, requirements)
-    report["region_findings"] = _region_findings(all_files, requirements, limit=12)
+    if _flag("ULTRA_FAST_PROBES"):
+        report["role_findings"] = _role_findings(all_files, requirements)
+        report["region_findings"] = _region_findings(all_files, requirements, limit=12)
     save_json(arc_dir / "ultra_fast.json", report)
     return report
 
@@ -1370,13 +1376,20 @@ def _shared_state(requirements):
     return "browser context" in text or "independent browser" in text
 
 
+def _flag(name, default="1"):
+    """Environment switch for one experiment, on unless explicitly disabled."""
+    return os.getenv(name, default).strip().lower() not in {"0", "false", "no", "off"}
+
+
 def _instructions(contracts, shared=False):
-    return (INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "")
+    return (INSTRUCTIONS + (RULES_V2 if _flag("ULTRA_FAST_RULES_V2") else "")
+        + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_RULE if shared else ""))
 
 
 def _refine_prompt(contracts, shared=False):
-    return (INSTRUCTIONS + (ROLE_CONTRACT_RULE if contracts else "")
+    return (INSTRUCTIONS + (RULES_V2 if _flag("ULTRA_FAST_RULES_V2") else "")
+        + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_RULE if shared else "") + REFINE_RULES
         + (ROLE_CONTRACT_REFINE_RULE if contracts else ""))
 
