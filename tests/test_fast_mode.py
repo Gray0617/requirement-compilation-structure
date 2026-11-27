@@ -18,7 +18,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _page_headings,
     _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
-    _instructions, _region_findings, _role_findings, _scoped_files, _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
+    _instructions, _region_findings, _repair_files, _role_findings, _scoped_files,
+    _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
@@ -656,6 +657,27 @@ class RegionProbe(unittest.TestCase):
         files = {"frontend/src/pages/Feed.tsx":
             "<section role='region' aria-label={'Question ' + title}><p/></section>"}
         self.assertEqual(_region_findings(files, self.REQUIREMENTS), [])
+
+
+class RepairScope(unittest.TestCase):
+    def test_error_files_travel_even_when_large(self):
+        files = {"frontend/src/App.tsx": "a" * 10,
+            "frontend/src/pages/Other.tsx": "d" * 5000,
+            "frontend/src/pages/Small.tsx": "s" * 10}
+        selected = _repair_files(files,
+            "ERROR in frontend/src/pages/Other.tsx: Boom", budget=100)
+        self.assertIn("frontend/src/pages/Other.tsx", selected)
+        self.assertIn("frontend/src/App.tsx", selected)
+
+    def test_budget_is_respected(self):
+        files = {f"frontend/src/pages/P{i}.tsx": "x" * 100 for i in range(10)}
+        selected = _repair_files(files, "", budget=250)
+        self.assertLessEqual(sum(len(value) for value in selected.values()), 250)
+
+    def test_unknown_paths_are_ignored(self):
+        from infrastructure.pipeline.ultra_fast import _repair_files as repair_files
+        files = {"frontend/src/App.tsx": "a"}
+        self.assertEqual(repair_files(files, "error in src/nowhere.ts"), files)
 
 
 class ExperimentToggles(unittest.TestCase):

@@ -943,16 +943,46 @@ def _request_part(model, prompt, payload, require_app, reasoning=None):
         return _valid_files(response, require_app=require_app)
 
 
+
+_ERROR_PATH = re.compile(r"(?:frontend|backend)/src/[\w./@-]+\.(?:tsx?|jsx?|css)")
+
+
+def _repair_files(all_files, error_text, budget=None):
+    """Files worth sending to a repair call: those the error names, then the rest.
+
+    The final repair used to carry every source file: 106k input tokens on one
+    PS build, about 15% of that run's cost, while the build error named a
+    handful of files. Core modules always travel; the error's files next; the
+    rest fill whatever budget remains so a repair can still fix a dependency.
+    """
+    budget = budget or _existing_budget()
+    selected = {path: all_files[path] for path in CORE_FILES if path in all_files}
+    for path in sorted(set(_ERROR_PATH.findall(error_text or ""))):
+        if path in all_files and path not in selected:
+            selected[path] = all_files[path]
+    used = sum(len(value) for value in selected.values())
+    for path in sorted((name for name in all_files if name not in selected),
+            key=lambda name: len(all_files[name])):
+        size = len(all_files[path])
+        if used + size > budget:
+            continue
+        selected[path] = all_files[path]
+        used += size
+    return selected
+
+
 def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, console):
     """One bounded repair call using the current application and build error."""
     build = _build(output)
     if build["returncode"] == 0:
         return build
     contracts = _role_contracts(requirements_yaml) if role_contracts_enabled() else {}
+    error_text = build["output"][-16000:]
+    existing = _repair_files(all_files, error_text) if _flag("ULTRA_FAST_SCOPED_REPAIR")         else all_files
     payload = _payload({"requirements_yaml": requirements_yaml, "file_contract": _contract(),
-        "existing_files": all_files, "seed_accounts": _seed_accounts(requirements_yaml),
+        "existing_files": existing, "seed_accounts": _seed_accounts(requirements_yaml),
         "role_contracts": contracts,
-        "correction": {"error": build["output"][-16000:]}})
+        "correction": {"error": error_text}})
     try:
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements_yaml)) + REPAIR_SUFFIX,
