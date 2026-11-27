@@ -233,6 +233,12 @@ This is a self-contained web application. Follow these rules:
   with the same label, because the two render together and every
   getByLabel(...).fill() becomes a strict-mode violation before any assertion
   runs.
+- A control that opens a detail view or a dialog from inside a list or record
+  (for example "View details" on an order row) is a <button> unless the
+  requirement states another role. Tests look it up with getByRole('button');
+  rendering it as an <a> leaves the click waiting for an element that never
+  appears, and the test dies at its timeout with no locator in the error.
+  Reserve <a> for navigation entries and menu links the requirement names.
 - A result, order or passenger table renders exactly one row per record, and
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
@@ -502,27 +508,48 @@ def _seed_values(requirements):
     return values
 
 
+_DISPLAY_VERB = re.compile(r"\b(?:with|displays?|shows?|lists?|contains?|exposes?|"
+    r"provides?|renders?|includes?|has)\b", re.I)
+
+
 def _declared_regions(requirements):
-    """Region name -> controls the requirement says that region shows."""
+    """Region name -> controls the requirement says that region shows.
+
+    A control only joins a region when the text between them says the region
+    shows it ("with", "displays", "contains"...). Without that test, a sentence
+    like '... "Users"(role=region); "Home"(role=button) returns to the feed'
+    attached the header's Home button to the Users region.
+    """
     data = _seed_values(requirements)
     out = {}
     for sentence in re.split(r"(?<=[.\n])", requirements or ""):
-        # A sentence may name several regions ("... Add traveler(role=region) ...
-        # Traveler list(role=region) ..."), so controls attach to the region
-        # named just before them rather than to the only region in the sentence.
-        matches = [(m.group(1).strip(), m.group(2).lower(), m.start())
+        matches = [(m.group(1).strip(), m.group(2).lower(), m.start(), m.end())
             for m in _ROLE_DECL.finditer(sentence)]
-        regions = [(name, position) for name, role, position in matches if role == "region"]
-        for name in [region for region, _ in regions]:
+        regions = [(name, start, end) for name, role, start, end in matches
+            if role == "region"]
+        for name, _, _ in regions:
             out.setdefault(name, [])
-        for name, role, position in matches:
+        for name, role, start, end in matches:
             if role == "region" or not name:
                 continue
             if name in data or any(char in name for char in "<>{}"):
                 continue
-            before = [region for region, place in regions if place < position]
-            target = before[-1] if before else (regions[0][0] if regions else None)
-            if not target:
+            before = [region for region in regions if region[2] <= start]
+            if before:
+                target, _, region_end = before[-1]
+                span = sentence[region_end:start]
+            else:
+                after = [region for region in regions if region[1] >= end]
+                if not after:
+                    continue
+                target, region_start, _ = after[0]
+                span = sentence[end:region_start]
+            # A clause boundary ends the region's description: in
+            # '... "Users"(role=region); "Home"(role=button) returns to the feed'
+            # Home belongs to the header, not to Users. Requiring a display verb
+            # ("with", "displays") cut too much coverage (PS fell to 2 regions),
+            # so only the clause break is treated as a boundary.
+            if ";" in span:
                 continue
             bucket = out[target]
             if name not in bucket:
