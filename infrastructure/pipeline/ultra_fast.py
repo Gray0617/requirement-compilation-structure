@@ -978,7 +978,12 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
         return build
     contracts = _role_contracts(requirements_yaml) if role_contracts_enabled() else {}
     error_text = build["output"][-16000:]
-    existing = _repair_files(all_files, error_text) if _flag("ULTRA_FAST_SCOPED_REPAIR")         else all_files
+    # Measured 2026-11-27 on PS: sending every file lets the provider cache the
+    # repeated block (48.7% of input cached, ¥2.59); sending only the files an
+    # error names changes the prefix every call (13.3% cached, ¥3.50). Trimming
+    # is available as ULTRA_FAST_SCOPED_REPAIR=1 but off by default.
+    existing = _repair_files(all_files, error_text) \
+        if _flag("ULTRA_FAST_SCOPED_REPAIR", "0") else all_files
     payload = _payload({"requirements_yaml": requirements_yaml, "file_contract": _contract(),
         "existing_files": existing, "seed_accounts": _seed_accounts(requirements_yaml),
         "role_contracts": contracts,
