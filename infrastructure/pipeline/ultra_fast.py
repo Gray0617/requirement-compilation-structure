@@ -765,14 +765,28 @@ def _chunks(tree):
     so a four-leaf group asked for ~50 behaviours at once and the model
     implemented two of them. A step budget keeps dense packs on smaller groups
     while leaving the older packs on four leaves.
+
+    The first group stays small and later groups use the full chunk size.
+    Measured 2026-11-28 on SO: an eight-leaf first group came back as a single
+    App.tsx with every page inline (two samples), while four leaves produced an
+    eighteen-file modular scaffold; later chunks then split or rewrote the
+    monolith into duplicate pages (12/66 and 54/66 against 58/66). A four-leaf
+    scaffold followed by eight-leaf groups cost less and scored the same or
+    better on PS, SO and Ctrip (Ctrip 138/152 at ¥3.59 against 133/152 at ¥4.10).
     """
-    size = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES", "4")))
+    size = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES", "8")))
+    try:
+        scaffold = max(0, int(os.getenv("ULTRA_FAST_SCAFFOLD_LEAVES",
+            "4") or 4))
+    except ValueError:
+        scaffold = 4
     step_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_STEPS", "25") or 25))
     own_steps = getattr(tree, "own_steps", {}) or {}
     groups, current, steps = [], [], 0
     for leaf in tree.leaves:
+        limit = scaffold if (scaffold and not groups) else size
         leaf_steps = len(own_steps.get(leaf, []) or [])
-        if current and (len(current) >= size or steps + leaf_steps > step_cap):
+        if current and (len(current) >= limit or steps + leaf_steps > step_cap):
             groups.append(current)
             current, steps = [], 0
         current.append(leaf)
@@ -1094,6 +1108,45 @@ def _split_group(leaf_ids):
     return [leaf_ids[:middle], leaf_ids[middle:]]
 
 
+def _new_duplicates(before, all_files, files):
+    """Page headings this part would send two different files to."""
+    after = _duplicate_pages({**all_files, **files})
+    return {heading: paths for heading, paths in after.items() if heading not in before}
+
+
+def _page_guard(model, prompt, payload, files, all_files, part, total, reasoning, console):
+    """Reject a part that adds a second page for a destination that already exists.
+
+    Measured 2026-11-28 (SO, 8 leaves): two chunks each built their own
+    question-detail page and the router used the one missing half the controls;
+    the build stayed GREEN and the hidden suite fell from 58/66 to 12/66. A
+    split page is cheap to reject before it is written, unlike detecting it in
+    the report afterwards.
+    """
+    if not _flag("ULTRA_FAST_PAGE_GUARD", "0"):
+        return files, False
+    before = _duplicate_pages(all_files)
+    added = _new_duplicates(before, all_files, files)
+    if not added:
+        return files, False
+    detail = "; ".join(f"{heading!r}: " + ", ".join(sorted(paths))
+        for heading, paths in sorted(added.items()))
+    console.show(f"Ultra-fast | Part {part}/{total} duplicated a destination", detail)
+    payload["correction"] = {"error": (
+        "These files send one destination to more than one page: " + detail +
+        ". Extend the page that already exists instead of adding a second one "
+        "for the same heading, keep one page per destination, and return only "
+        "the files that change.")}
+    try:
+        retried = _request_part(model, prompt, payload, require_app=False,
+            reasoning=reasoning)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return files, True
+    if retried and not _new_duplicates(before, all_files, retried):
+        return retried, False
+    return files, True
+
+
 def _timeout_error(error):
     """True when the failure is a read/request timeout rather than a bad response."""
     text = str(error).lower()
@@ -1253,6 +1306,20 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                     f"Ultra-fast | Part {part}/{total} skipped to preserve the "
                     "application structure", "The shell rewrite was rejected twice.")
                 continue
+        files, split_page = _page_guard(model, prompt, payload, files, all_files,
+            part, total, part_reasoning, console)
+        if split_page:
+            smaller = _split_group(leaf_ids)
+            if smaller:
+                queue = smaller + queue
+                console.show(f"Ultra-fast | Part {part}/{total} duplicated a "
+                    f"destination; split into {len(smaller)} smaller groups",
+                    ", ".join(", ".join(group) for group in smaller))
+            else:
+                failed.append(leaf_ids)
+                console.show(f"Ultra-fast | Part {part}/{total} skipped after "
+                    "duplicating a destination", "A single leaf cannot split.")
+            continue
         _write(files, output)
         all_files.update(files)
         failures = 0

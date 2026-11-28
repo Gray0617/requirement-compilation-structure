@@ -17,7 +17,7 @@ from infrastructure.shared.models.text import TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
-    _page_headings,
+    _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
     _instructions, _region_findings, _repair_files, _role_findings, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
@@ -46,6 +46,22 @@ class StepDenseChunking(unittest.TestCase):
         tree = self.Tree(["A", "B"], [40, 3])
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(_chunks(tree), [["A"], ["B"]])
+
+    def test_a_scaffold_group_stays_small_before_larger_chunks(self):
+        tree = self.Tree(list("ABCDEFGHIJ"), [1] * 10)
+        environment = {"ULTRA_FAST_CHUNK_LEAVES": "8",
+            "ULTRA_FAST_SCAFFOLD_LEAVES": "4"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(_chunks(tree), [["A", "B", "C", "D"],
+                ["E", "F", "G", "H", "I", "J"]])
+
+    def test_larger_chunks_apply_when_the_scaffold_is_switched_off(self):
+        tree = self.Tree(list("ABCDEFGHIJ"), [1] * 10)
+        environment = {"ULTRA_FAST_CHUNK_LEAVES": "8",
+            "ULTRA_FAST_SCAFFOLD_LEAVES": "0"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(_chunks(tree), [["A", "B", "C", "D", "E", "F", "G", "H"],
+                ["I", "J"]])
 
 
 class NewRequirementPackSchema(unittest.TestCase):
@@ -597,6 +613,51 @@ class PayloadOrder(unittest.TestCase):
         ordered, index = _full_context_files(files, limit=600)
         self.assertEqual(list(ordered), ["frontend/src/pages/A.tsx"])
         self.assertEqual(index, {"frontend/src/pages/B.tsx": ""})
+
+
+class PageGuard(unittest.TestCase):
+    existing = {"frontend/src/pages/Detail.tsx": "<h1>Question detail</h1>"}
+
+    def test_a_second_page_for_one_heading_is_new(self):
+        added = _new_duplicates({}, self.existing,
+            {"frontend/src/pages/Thread.tsx": "<h1>Question detail</h1>"})
+        self.assertEqual(list(added), ["question detail"])
+
+    def test_extending_the_existing_page_is_not_new(self):
+        added = _new_duplicates({}, self.existing,
+            {"frontend/src/pages/Detail.tsx": "<h1>Question detail</h1><p>x</p>"})
+        self.assertEqual(added, {})
+
+    def test_guard_is_off_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            files, split = _page_guard(Mock(), "p", {}, {"frontend/src/pages/T.tsx":
+                "<h1>Question detail</h1>"}, self.existing, 1, 2, None, Mock())
+        self.assertFalse(split)
+        self.assertIn("frontend/src/pages/T.tsx", files)
+
+    def test_retry_that_extends_the_page_is_accepted(self):
+        payload = {}
+        with patch.dict(os.environ, {"ULTRA_FAST_PAGE_GUARD": "1"}, clear=True), \
+                patch("infrastructure.pipeline.ultra_fast._request_part",
+                    return_value={"frontend/src/pages/Detail.tsx":
+                        "<h1>Question detail</h1><p>answers</p>"}) as request:
+            files, split = _page_guard(Mock(), "p", payload,
+                {"frontend/src/pages/T.tsx": "<h1>Question detail</h1>"},
+                self.existing, 1, 2, None, Mock())
+        self.assertFalse(split)
+        self.assertIn("frontend/src/pages/Detail.tsx", files)
+        self.assertIn("one destination", payload["correction"]["error"])
+        request.assert_called_once()
+
+    def test_retry_that_splits_again_asks_for_a_smaller_group(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_PAGE_GUARD": "1"}, clear=True), \
+                patch("infrastructure.pipeline.ultra_fast._request_part",
+                    return_value={"frontend/src/pages/T2.tsx":
+                        "<h1>Question detail</h1>"}):
+            files, split = _page_guard(Mock(), "p", {},
+                {"frontend/src/pages/T.tsx": "<h1>Question detail</h1>"},
+                self.existing, 1, 2, None, Mock())
+        self.assertTrue(split)
 
 
 class StaticFindings(unittest.TestCase):
