@@ -758,7 +758,26 @@ def _timeout_action(leaf_ids, error, timed_out_groups):
     return "split"
 
 
-def _chunks(tree):
+def _requirement_depth(node):
+    """Levels in a requirement tree; a flat pack is depth two."""
+    children = node.get("children") or []
+    return 1 + max((_requirement_depth(child) for child in children), default=0)
+
+
+def _default_chunk_size(depth):
+    """Four leaves for deeply nested packs, eight for flat ones.
+
+    Measured 2026-11-28: 12306 is the only pack nested deeper than three levels
+    (booking flow: search -> results -> book -> pay, with four levels of
+    requirements). At eight leaves its feature coverage fell from 83.9% to
+    53.8/40.9/18.3% across three runs; flat packs kept or improved theirs
+    (Ctrip 83.5% -> 90.7%). Leaves under one parent depend on each other, so a
+    large group mixes several flows and implements each more shallowly.
+    """
+    return 4 if depth >= 4 else 8
+
+
+def _chunks(tree, depth=3):
     """Group leaves by count and by how much behaviour each leaf carries.
 
     The Sheet pack has 12.5 steps per leaf against 1.3-3.4 for every other pack,
@@ -774,7 +793,8 @@ def _chunks(tree):
     scaffold followed by eight-leaf groups cost less and scored the same or
     better on PS, SO and Ctrip (Ctrip 138/152 at ¥3.59 against 133/152 at ¥4.10).
     """
-    size = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES", "8")))
+    size = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES",
+        str(_default_chunk_size(depth)))))
     try:
         scaffold = max(0, int(os.getenv("ULTRA_FAST_SCAFFOLD_LEAVES",
             "4") or 4))
@@ -1177,7 +1197,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
     done = done or set()
-    queue = [group for group in _chunks(tree) if not set(group) <= done]
+    queue = [group for group in _chunks(tree, depth=_requirement_depth(root))
+        if not set(group) <= done]
     initial_total = len(queue)
     max_attempts, time_budget = _chunk_budget()
     max_failures = _failure_budget()

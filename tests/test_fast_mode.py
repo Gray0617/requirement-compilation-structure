@@ -18,8 +18,9 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
-    _part_reasoning, _payload, _request_part, _resume_state, _role_contracts,
-    _instructions, _region_findings, _repair_files, _role_findings, _scoped_files,
+    _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
+    _role_contracts, _instructions, _region_findings, _repair_files,
+    _role_findings, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -62,6 +63,28 @@ class StepDenseChunking(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True):
             self.assertEqual(_chunks(tree), [["A", "B", "C", "D", "E", "F", "G", "H"],
                 ["I", "J"]])
+
+    def test_a_deeply_nested_pack_keeps_four_leaf_groups(self):
+        tree = self.Tree(list("ABCDEFGHIJ"), [1] * 10)
+        environment = {"ULTRA_FAST_SCAFFOLD_LEAVES": "0"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(_chunks(tree, depth=5), [["A", "B", "C", "D"],
+                ["E", "F", "G", "H"], ["I", "J"]])
+
+    def test_a_flat_pack_uses_eight_leaf_groups(self):
+        tree = self.Tree(list("ABCDEFGHIJ"), [1] * 10)
+        environment = {"ULTRA_FAST_SCAFFOLD_LEAVES": "0"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(_chunks(tree, depth=3), [["A", "B", "C", "D", "E", "F",
+                "G", "H"], ["I", "J"]])
+
+    def test_requirement_depth_counts_levels(self):
+        flat = {"id": "R", "children": [{"id": "A"}, {"id": "B"}]}
+        nested = {"id": "R", "children": [{"id": "A", "children": [
+            {"id": "A1", "children": [{"id": "A11"}]}]}]}
+        self.assertEqual(_requirement_depth({"id": "R"}), 1)
+        self.assertEqual(_requirement_depth(flat), 2)
+        self.assertEqual(_requirement_depth(nested), 4)
 
 
 class NewRequirementPackSchema(unittest.TestCase):
