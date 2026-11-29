@@ -27,6 +27,11 @@ TRANSIENT_STATUS = {408, 409, 429, 500, 502, 503, 504}
 TRANSIENT_TYPES = {"APIConnectionError", "APITimeoutError", "ConnectError", "ConnectTimeout",
     "ReadTimeout", "WriteTimeout", "PoolTimeout", "RemoteProtocolError"}
 MODEL_ATTEMPTS = max(1, int(os.getenv("MODEL_ATTEMPTS", "4") or 4))
+# A 502/503/429 is a short gateway answer, not a slow generation. The
+# speed-first mode does not retry timeouts (the compiler splits those groups
+# itself), but a status error deserves a couple of short retries: one 503
+# otherwise abandons a part that a two-second retry would have saved.
+STATUS_ATTEMPTS = max(1, int(os.getenv("MODEL_STATUS_ATTEMPTS", "3") or 3))
 BACKOFF_SECONDS = max(0.0, float(os.getenv("MODEL_BACKOFF_SECONDS", "2") or 2))
 
 
@@ -146,20 +151,24 @@ class TextModel:
         """Retry transient provider failures, then report a bounded unavailability."""
         delay = BACKOFF_SECONDS
         attempts = getattr(self, "attempts", MODEL_ATTEMPTS)
-        for attempt in range(1, attempts + 1):
+        attempt = 0
+        while True:
+            attempt += 1
             try:
                 return self._request_once(**arguments)
             except OpenAIError as error:
                 if not transient_failure(error):
                     raise
-                if attempt >= attempts:
+                limit = attempts
+                if getattr(error, "status_code", None) in TRANSIENT_STATUS:
+                    limit = max(attempts, STATUS_ATTEMPTS)
+                if attempt >= limit:
                     raise ModelUnavailable(
-                        f"provider unavailable after {attempts} attempts: {error}") from error
+                        f"provider unavailable after {attempt} attempts: {error}") from error
                 print(f"[model] transient provider failure ({type(error).__name__}: {error}); "
-                    f"retry {attempt}/{attempts} in {delay:.1f}s", flush=True)
+                    f"retry {attempt}/{limit} in {delay:.1f}s", flush=True)
                 sleep(delay)
                 delay *= 2
-        raise ModelUnavailable(f"provider unavailable after {attempts} attempts")
 
     def generate_file_json(self, instructions: str, payload: dict) -> dict:
         """Request one edit-round response without long hidden reasoning.

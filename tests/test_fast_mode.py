@@ -13,7 +13,7 @@ from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
 from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
-from infrastructure.shared.models.text import TextModel
+from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
@@ -223,6 +223,37 @@ class UltraFastReasoning(unittest.TestCase):
             model.generate_json.return_value = {"files": {"frontend/src/App.tsx": "x"}}
             _request_part(model, "prompt", {}, require_app=True)
             self.assertEqual(model.generate_json.call_args.kwargs["reasoning"], "high")
+
+
+class ModelStatusRetry(unittest.TestCase):
+    def bare_model(self, attempts=1):
+        model = TextModel.__new__(TextModel)
+        model.attempts = attempts
+        return model
+
+    def test_a_503_is_retried_even_in_fast_mode(self):
+        from openai import OpenAIError
+
+        class ServerError(OpenAIError):
+            status_code = 503
+
+        model = self.bare_model(attempts=1)
+        model._request_once = Mock(side_effect=[ServerError("503"), ServerError("503"), "ok"])
+        with patch("infrastructure.shared.models.text.sleep"), \
+                patch("infrastructure.shared.models.text.STATUS_ATTEMPTS", 3):
+            self.assertEqual(model._request(model="m"), "ok")
+        self.assertEqual(model._request_once.call_count, 3)
+
+    def test_a_timeout_is_not_retried_in_fast_mode(self):
+        from openai import OpenAIError
+
+        timeout = type("APITimeoutError", (OpenAIError,), {})
+        model = self.bare_model(attempts=1)
+        model._request_once = Mock(side_effect=timeout("timed out"))
+        with patch("infrastructure.shared.models.text.sleep"), \
+                self.assertRaises(ModelUnavailable):
+            model._request(model="m")
+        self.assertEqual(model._request_once.call_count, 1)
 
 
 class SeedAccounts(unittest.TestCase):
