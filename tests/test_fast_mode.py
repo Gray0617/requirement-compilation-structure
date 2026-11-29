@@ -20,7 +20,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
     _role_contracts, _instructions, _region_findings, _repair_files,
-    _role_findings, _scaffold_guard, _scoped_files,
+    _role_findings, _new_findings, _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -650,6 +650,19 @@ class StabilityReport(unittest.TestCase):
     def test_the_report_keeps_working_without_counters(self):
         report = _chunk_report([["A"]], [], [], 1, False, {})
         self.assertEqual(report["stability"], {})
+
+
+class RefineGuard(unittest.TestCase):
+    def test_only_defects_the_refine_introduced_are_reported(self):
+        before = ["A.tsx is never imported", "pages share the heading 'x'"]
+        after = ["A.tsx is never imported", "control 'Y' is rendered by B.tsx, C.tsx"]
+        self.assertEqual(_new_findings(before, after),
+            ["control 'Y' is rendered by B.tsx, C.tsx"])
+
+    def test_fixing_defects_or_keeping_the_same_ones_is_not_a_regression(self):
+        before = ["A.tsx is never imported"]
+        self.assertEqual(_new_findings(before, []), [])
+        self.assertEqual(_new_findings(before, before), [])
 
 
 class ScaffoldGuard(unittest.TestCase):

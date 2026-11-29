@@ -1642,14 +1642,36 @@ def _source_files(output):
         if path.is_file() and path.suffix in {".ts", ".tsx", ".css"}}
 
 
+def _new_findings(before, after):
+    """Static defects the refine pass introduced, ignoring the ones it fixed."""
+    return sorted(set(after) - set(before))
+
+
+def _restore_app(output, existing, files):
+    """Put the pre-refine sources back and drop files the refine created."""
+    for path, content in existing.items():
+        save_text(output / path, content)
+    for path in set(files) - set(existing):
+        (output / path).unlink(missing_ok=True)
+    _build(output)
+
+
 def refine_application(model, requirements, output, arc_dir, console):
-    """One completeness pass over a building application; keep the base on failure."""
+    """One completeness pass over a building application; keep the base on failure.
+
+    Refine is a second full-application sample: on PS it rewrote 2-14 files and
+    changed the score in both directions. A build that still compiles is not
+    proof of improvement, so the pass is reverted when it introduces static
+    defects the base build did not have (an unrouted page, a duplicated
+    destination, a control rendered twice by components).
+    """
     existing = _source_files(output)
+    before = _static_findings(existing)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
-        "known_issues": _static_findings(existing),
+        "known_issues": before,
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
@@ -1674,16 +1696,20 @@ def refine_application(model, requirements, output, arc_dir, console):
     _write(files, output)
     console.show(f"Ultra-fast | Refine changed {len(files)} files",
         "\n".join(sorted(files)))
-    build = _repair(model, output, arc_dir, {**existing, **files}, requirements, 1, 1, console)
+    merged = {**existing, **files}
+    build = _repair(model, output, arc_dir, merged, requirements, 1, 1, console)
     if build["returncode"]:
         # A refine pass must never leave a broken application behind.
-        for path, content in existing.items():
-            save_text(output / path, content)
-        for path in set(files) - set(existing):
-            (output / path).unlink(missing_ok=True)
-        _build(output)
+        _restore_app(output, existing, files)
         console.show("Ultra-fast | Refine reverted", build["output"][-3000:])
         return {"status": "REVERTED", "error": build["output"][-8000:]}
+    introduced = _new_findings(before, _static_findings(merged))
+    if introduced and _flag("ULTRA_FAST_REFINE_GUARD", "1"):
+        _restore_app(output, existing, files)
+        console.show("Ultra-fast | Refine reverted",
+            "It introduced static defects the base did not have:\n" + "\n".join(introduced[:8]))
+        return {"status": "REVERTED", "reason": "static findings worsened",
+            "new_findings": introduced[:8]}
     return {"status": "GREEN", "changed": sorted(files)}
 
 
