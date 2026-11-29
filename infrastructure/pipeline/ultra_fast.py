@@ -647,6 +647,33 @@ def _role_findings(files, requirements, limit=8):
     return findings
 
 
+_HEADING = re.compile(r"<h[1-6][^>]*>(.*?)</h[1-6]>", re.S)
+
+
+def _page_heading_counts(files):
+    """Headings one page renders more than once.
+
+    Playwright locators are strict: two headings with the same accessible name
+    make getByRole('heading', {name}) fail for every test that names it. The
+    v37 PS build repeated the product name as h1 and h2 and lost the product,
+    cart and checkout requirements to strict-mode violations.
+    """
+    counts = {}
+    for path in sorted(files):
+        if not path.startswith("frontend/src/pages/"):
+            continue
+        names = []
+        for match in _HEADING.finditer(files[path]):
+            text = _TAG.sub("", match.group(1))
+            text = re.sub(r"\{[^}]*\}", "@", text).strip().lower()
+            if text:
+                names.append(text)
+        duplicate = {name: names.count(name) for name in set(names) if names.count(name) > 1}
+        if duplicate:
+            counts[path] = duplicate
+    return counts
+
+
 def _static_findings(files, limit=8):
     """Defects a reader can see without running anything.
 
@@ -668,6 +695,9 @@ def _static_findings(files, limit=8):
             findings.append(f"{path} is never imported, so no route can render it")
     for heading, paths in _duplicate_pages(files).items():
         findings.append(f"pages share the heading {heading!r}: " + ", ".join(sorted(paths)))
+    for path, duplicates in _page_heading_counts(files).items():
+        for heading, count in sorted(duplicates.items()):
+            findings.append(f"{path} renders the heading {heading!r} {count} times")
     # Two pages usually render at different URLs; two components share a screen,
     # so only component-level duplicates are worth reporting here.
     for label, paths in _duplicate_controls(files, roots=("frontend/src/components/",)).items():

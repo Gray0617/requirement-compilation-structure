@@ -794,6 +794,11 @@ class StaticFindings(unittest.TestCase):
         self.assertTrue(any("ProfilePage.tsx is never imported" in finding
             for finding in _static_findings(files)))
 
+    def test_a_page_that_repeats_a_heading_is_reported(self):
+        files = {"frontend/src/pages/Product.tsx": "<h1>Shirt</h1><p>x</p><h2>Shirt</h2>"}
+        self.assertTrue(any("renders the heading 'shirt' 2 times" in finding
+            for finding in _static_findings(files)))
+
     def test_duplicate_heading_and_control_are_reported(self):
         files = {
             "frontend/src/pages/A.tsx": "<h1>Personal center</h1>",
