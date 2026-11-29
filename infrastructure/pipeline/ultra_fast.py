@@ -108,6 +108,13 @@ This is a self-contained web application. Follow these rules:
 - Use the exact role the requirement states. Do not substitute link for button,
   button for link, navigation for a labelled sidebar, or a generic div for a
   dialog/region/status.
+- When a requirement names an ARIA widget by role (a grid whose cells are
+  gridcell, a tablist with tab panels, a menu with menuitem entries, a tree or a
+  listbox), put those exact role attributes on the elements and give the
+  container and each cell the accessible name the requirement states (for
+  example "Worksheet grid" on the grid and the cell coordinate "B3" on each
+  gridcell). A plain <table> or <div> without the declared roles and names makes
+  every scoped lookup in the hidden suite fail even when the visuals match.
 - Header/account menus: every menu entry that navigates to a page (for example
   "Personal center", "Orders") must be a link rendered as <a href="...">
   (role=link) inside a container with role="menu". Tests open these destinations
@@ -350,6 +357,10 @@ If existing_file_index is supplied, it maps every other current file to the
 symbols it already declares. Those files stay on disk but belong to other parts:
 do not return them, do not recreate a file with an existing path, and import
 their symbols if you need them.
+Implement this part in new or extended files under frontend/src/pages or
+frontend/src/components and return at least one of them. Never answer with
+App.tsx alone: the application shell belongs to an earlier part, and a shell
+response is rejected and requested again, which costs a whole extra call.
 """
 
 REPAIR_SUFFIX = """
