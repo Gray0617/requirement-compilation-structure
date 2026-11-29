@@ -853,7 +853,8 @@ _DECLARATION = re.compile(r"(?:function|const|interface|type|class|enum)\s+([A-Z
 # Files that own a landmark: a chunk that cannot see them invents a second
 # banner/navigation and renders it as a sibling, which breaks banner-scoped
 # queries for every later test.
-_LANDMARK = re.compile(r"<header\b|role\s*=\s*[\"'](?:banner|navigation)[\"']")
+_LANDMARK = re.compile(
+    r"<header\b|<nav\b|role\s*=\s*[\"'](?:banner|navigation)[\"']")
 
 
 def _tokens(text, minimum=4):

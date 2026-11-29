@@ -457,6 +457,18 @@ class ScopedExistingFiles(unittest.TestCase):
             "frontend/src/pages/Billing.tsx": "x" * 40}
         selected, index = _scoped_files(files, self.part, budget=130)
         self.assertIn("frontend/src/components/Banner.tsx", selected)
+
+    def test_native_nav_files_travel_even_when_they_do_not_match(self):
+        # Measured 2026-11-29 (12306): later parts added personal-center pages but
+        # never extended <nav aria-label='Personal center menu'>, so every test that
+        # reaches a section through that menu timed out. A native <nav> is a
+        # landmark even without role="navigation".
+        menu = "export function Menu() { return <nav aria-label='Personal center menu'/>; }"
+        files = {"frontend/src/App.tsx": "a" * 40, "frontend/src/store.ts": "b" * 40,
+            "frontend/src/components/Menu.tsx": menu,
+            "frontend/src/pages/Billing.tsx": "x" * 40}
+        selected, index = _scoped_files(files, self.part, budget=130)
+        self.assertIn("frontend/src/components/Menu.tsx", selected)
         self.assertNotIn("frontend/src/components/Banner.tsx", index)
 
     def test_compiler_owned_files_are_never_sent_or_indexed(self):
