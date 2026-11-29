@@ -1691,9 +1691,10 @@ def refine_application(model, requirements, output, arc_dir, console):
 
     Refine is a second full-application sample: on PS it rewrote 2-14 files and
     changed the score in both directions. A build that still compiles is not
-    proof of improvement, so the pass is reverted when it introduces static
-    defects the base build did not have (an unrouted page, a duplicated
-    destination, a control rendered twice by components).
+    proof of improvement. When ULTRA_FAST_REFINE_GUARD is on, the pass is
+    reverted if it introduces static defects the base did not have; that switch
+    is off by default because static findings do not show whether a pass made
+    the application better (see the measured rollback note below).
     """
     existing = _source_files(output)
     before = _static_findings(existing)
@@ -1734,7 +1735,12 @@ def refine_application(model, requirements, output, arc_dir, console):
         console.show("Ultra-fast | Refine reverted", build["output"][-3000:])
         return {"status": "REVERTED", "error": build["output"][-8000:]}
     introduced = _new_findings(before, _static_findings(merged))
-    if introduced and _flag("ULTRA_FAST_REFINE_GUARD", "1"):
+    # Off by default: a single duplicate heading reverted a 12-file refine on SO
+    # (32/66), and the same rule reverted another 14-file pass (16/66), while
+    # kept refines scored 53-57. Static findings cannot tell whether a pass made
+    # the application better, so they stay advisory until a real quality signal
+    # exists (see docs/SELF-TESTS-FEASIBILITY.md).
+    if introduced and _flag("ULTRA_FAST_REFINE_GUARD", "0"):
         _restore_app(output, existing, files)
         console.show("Ultra-fast | Refine reverted",
             "It introduced static defects the base did not have:\n" + "\n".join(introduced[:8]))
