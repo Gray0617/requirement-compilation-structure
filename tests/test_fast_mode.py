@@ -249,6 +249,37 @@ class ModelStatusRetry(unittest.TestCase):
             self.assertEqual(model._request(model="m"), "ok")
         self.assertEqual(model._request_once.call_count, 3)
 
+    def test_a_proxy_wrapped_400_is_retried_like_a_gateway_error(self):
+        from openai import OpenAIError
+
+        class BadRequestError(OpenAIError):
+            status_code = 400
+
+        message = ("Error code: 400 - Upstream HTTP 400: Post "
+            "https://api.example/v1/chat/completions: read tcp 10.0.0.1: read: "
+            "connection reset by peer")
+        model = self.bare_model(attempts=1)
+        model._request_once = Mock(side_effect=[BadRequestError(message),
+            BadRequestError(message), "ok"])
+        with patch("infrastructure.shared.models.text.sleep"), \
+                patch("infrastructure.shared.models.text.STATUS_ATTEMPTS", 3):
+            self.assertEqual(model._request(model="m"), "ok")
+        self.assertEqual(model._request_once.call_count, 3)
+
+    def test_a_real_400_is_not_retried(self):
+        from openai import OpenAIError
+
+        class BadRequestError(OpenAIError):
+            status_code = 400
+
+        model = self.bare_model(attempts=1)
+        model._request_once = Mock(side_effect=BadRequestError(
+            "Invalid value for 'temperature'; must be between 0 and 2"))
+        with patch("infrastructure.shared.models.text.sleep"), \
+                self.assertRaises(OpenAIError):
+            model._request(model="m")
+        self.assertEqual(model._request_once.call_count, 1)
+
     def test_a_timeout_is_not_retried_in_fast_mode(self):
         from openai import OpenAIError
 

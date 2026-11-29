@@ -22,6 +22,12 @@ DEFAULT_FILE_REASONING = "none"
 # A provider outage, rate limit or gateway error is not a wrong answer. Retrying a
 # few times keeps one bad window from discarding an otherwise complete compilation.
 TRANSIENT_STATUS = {408, 409, 429, 500, 502, 503, 504}
+# The proxy wraps a dropped socket as HTTP 400 ("Upstream HTTP 400: Post ...
+# read tcp ...: connection reset by peer"). Measured 2026-11-29, that answer cost
+# the Sheet run two parts and its refine repair while a short retry would have
+# saved them, so those messages count as transport failures, not bad requests.
+TRANSIENT_MESSAGE = ("connection reset", "connection aborted", "connection refused",
+    "read tcp", "proxy_error", "upstream http 4", "upstream http 5", "eof occurred")
 # Connection-level failures have no status code; status errors are classified by
 # their code so that a 400/401/404 is never retried.
 TRANSIENT_TYPES = {"APIConnectionError", "APITimeoutError", "ConnectError", "ConnectTimeout",
@@ -39,9 +45,20 @@ class ModelUnavailable(RuntimeError):
     """The provider stayed unavailable; work must stop rather than be re-planned."""
 
 
+def transient_status(error) -> bool:
+    """True when the provider answered with a status that can succeed on retry."""
+    status = getattr(error, "status_code", None)
+    if status in TRANSIENT_STATUS:
+        return True
+    if status in {400, 422}:
+        message = str(error).lower()
+        return any(signature in message for signature in TRANSIENT_MESSAGE)
+    return False
+
+
 def transient_failure(error) -> bool:
     """Return True when retrying the same request could succeed."""
-    if getattr(error, "status_code", None) in TRANSIENT_STATUS:
+    if transient_status(error):
         return True
     for kind in type(error).__mro__:
         if kind.__name__ in TRANSIENT_TYPES:
@@ -160,7 +177,7 @@ class TextModel:
                 if not transient_failure(error):
                     raise
                 limit = attempts
-                if getattr(error, "status_code", None) in TRANSIENT_STATUS:
+                if transient_status(error):
                     limit = max(attempts, STATUS_ATTEMPTS)
                 if attempt >= limit:
                     raise ModelUnavailable(
