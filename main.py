@@ -50,7 +50,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--quality", action="store_true",
         help="Full verification mode; disables the speed-first shortcuts")
     parser.add_argument("--ultra-fast", action="store_true",
-        help="One-shot generation for small tasks; skips staged design and local tests")
+        help="One-shot generation (already the default in fast and competition runs)")
     args = parser.parse_args(argv)
     if sum((args.fast, args.quality, args.ultra_fast)) > 1:
         parser.error("Choose only one of --fast, --ultra-fast or --quality")

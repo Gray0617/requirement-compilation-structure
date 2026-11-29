@@ -88,8 +88,9 @@ class Compiler:
         """Execute every pass, or only the selected pass using existing artifacts."""
         passes = PIPELINE
         if stage is None and should_ultra_fast(self.input_dir):
-            # Small tasks: one file-map generation call instead of the full
+            # Fast and competition runs: chunked generation instead of the full
             # incremental design/test pipeline. Build errors get one repair.
+            # The staged pipeline stays reachable through --quality only.
             passes = (
                 ("00_project_initialization", project_initialization, "project_files"),
                 ("ultra_fast", compile_ultra_fast, "ultra_fast"),

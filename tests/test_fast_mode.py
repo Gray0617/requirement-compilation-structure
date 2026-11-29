@@ -158,15 +158,19 @@ class FastModeFlags(unittest.TestCase):
             self.assertEqual(clamp_tests(5), 5)
             self.assertFalse(skip_generated_tests())
 
-    def test_ultra_fast_is_limited_to_small_tasks_unless_forced(self):
+    def test_fast_mode_always_uses_the_one_shot_compiler(self):
         with patch.dict(os.environ, {"FAST_MODE": "1"}, clear=True):
             self.assertTrue(ultra_fast_mode(6))
             self.assertTrue(ultra_fast_mode(100))
-            self.assertFalse(ultra_fast_mode(101))
-        with patch.dict(os.environ, {"FAST_MODE": "1", "ULTRA_FAST": "1"}, clear=True):
-            self.assertTrue(ultra_fast_mode(31))
+            self.assertTrue(ultra_fast_mode(500))
+        with patch.dict(os.environ, {"FAST_MODE": "0"}, clear=True):
+            self.assertFalse(ultra_fast_mode(6))
         with patch.dict(os.environ, {"FAST_MODE": "1", "ULTRA_FAST": "0"}, clear=True):
             self.assertFalse(ultra_fast_mode(6))
+
+    def test_the_runner_environment_always_selects_the_one_shot_path(self):
+        with patch.dict(os.environ, {"ARCBENCH_TASK_DIR": "/tmp/task"}, clear=True):
+            self.assertTrue(should_ultra_fast(Path("/tmp/task")))
 
     def test_one_shot_file_map_requires_app_and_filters_owned_files(self):
         files = _valid_files({"files": {

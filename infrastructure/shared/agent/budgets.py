@@ -57,13 +57,17 @@ def clamp_tests(default: int) -> int:
 
 
 def ultra_fast_mode(leaf_count: int | None = None) -> bool:
-    """One-shot compilation for small tasks; disabled outside fast/competition runs."""
+    """One-shot compilation in every fast/competition run.
+
+    The staged pipeline is reachable only through an explicit --quality
+    (FAST_MODE=0) or ULTRA_FAST=0. It used to run whenever a pack exceeded 100
+    leaves, which silently sent a large task down a slower, costlier path that
+    the platform's browser tests never exercised.
+    """
     configured = _flag(os.getenv("ULTRA_FAST"))
     if configured is not None:
         return configured
-    if not fast_mode():
-        return False
-    return leaf_count is None or leaf_count <= _positive("ULTRA_FAST_MAX_LEAVES", 100)
+    return fast_mode()
 
 
 def skip_independent_acceptance() -> bool:

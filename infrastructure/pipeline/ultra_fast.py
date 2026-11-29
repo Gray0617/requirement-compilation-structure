@@ -1899,12 +1899,11 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
 
 
 def should_ultra_fast(input_dir: Path) -> bool:
-    """Choose the one-shot path only for small/medium tasks in fast mode."""
-    if not ultra_fast_mode(None):
-        return False
-    try:
-        root = yaml.safe_load((input_dir / "requirements.yaml").read_text(encoding="utf-8-sig"))
-        leaves = len(RequirementTree(root).leaves)
-        return ultra_fast_mode(leaves)
-    except (OSError, ValueError, TypeError, KeyError):
-        return False
+    """Fast and competition runs always use the one-shot compiler.
+
+    Size no longer selects the staged pipeline: a pack above the old 100-leaf
+    limit fell through to eleven design/test stages that cost more, run slower
+    and are not what the platform evaluates.
+    """
+    del input_dir  # kept for the caller's signature
+    return ultra_fast_mode(None)
