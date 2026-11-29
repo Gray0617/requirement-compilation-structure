@@ -20,7 +20,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
     _role_contracts, _instructions, _region_findings, _repair_files,
-    _role_findings, _new_findings, _scaffold_guard, _scoped_files,
+    _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
+    _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -698,6 +699,57 @@ class RefineGuard(unittest.TestCase):
         before = ["A.tsx is never imported"]
         self.assertEqual(_new_findings(before, []), [])
         self.assertEqual(_new_findings(before, before), [])
+
+
+class RefineCoverage(unittest.TestCase):
+    pack = {
+        "id": "ROOT", "name": "Shop", "description": {"text": "A storefront."},
+        "scenarios": [],
+        "children": [
+            {"id": "REQ-1", "name": "Browse", "description": {"text":
+                'Shows "Global navigation"(role=navigation) and "Sign in"(role=button).'},
+             "scenarios": [{"id": "SCN-1", "name": "Open", "steps": [
+                {"id": "S-1", "Given": "A visitor", "When": "Open the store",
+                 "Then": 'The page displays "Popular Products"(role=region).'}]}],
+             "children": []},
+        ],
+    }
+    base = {"frontend/src/App.tsx":
+        '<nav>Global navigation</nav><button>Sign in</button><p>Popular Products</p>'}
+
+    def test_tokens_are_the_quoted_ui_literals_only(self):
+        tokens = _requirement_tokens(RequirementTree(self.pack))
+        self.assertEqual(tokens, {"global navigation", "sign in", "popular products"})
+
+    def test_a_pass_that_keeps_every_literal_is_kept(self):
+        after = {**self.base, "frontend/src/pages/Home.tsx": "<h1>Shop</h1>"}
+        lost, gained, retreat = _coverage_retreat(
+            _requirement_tokens(RequirementTree(self.pack)), self.base, after)
+        self.assertEqual((lost, gained, retreat), ([], [], False))
+
+    def test_rewording_one_label_is_not_a_retreat(self):
+        after = {"frontend/src/App.tsx":
+            '<nav>Global navigation</nav><button>Log in</button><p>Popular Products</p>'}
+        lost, gained, retreat = _coverage_retreat(
+            {"global navigation", "sign in", "popular products"}, self.base, after)
+        self.assertEqual(lost, ["sign in"])
+        self.assertFalse(retreat)
+
+    def test_dropping_whole_screens_is_a_retreat(self):
+        pack = {"id": "ROOT", "name": "Shop", "description": {"text": ""},
+            "scenarios": [], "children": [{"id": f"REQ-{index}", "name": "",
+                "description": {"text": f'"{label}"(role=button).'}, "scenarios": [],
+                "children": []} for index, label in enumerate(
+                    ["Add to cart", "Checkout", "Order history", "Sign in", "Sign out",
+                     "Track order"], start=1)]}
+        base = {"frontend/src/App.tsx":
+            "<p>Add to cart Checkout Order history Sign in Sign out Track order</p>"}
+        after = {"frontend/src/App.tsx": "<p>Sign in</p>"}
+        lost, gained, retreat = _coverage_retreat(
+            _requirement_tokens(RequirementTree(pack)), base, after)
+        self.assertTrue(retreat)
+        self.assertGreaterEqual(len(lost), 5)
+        self.assertEqual(gained, [])
 
 
 class ScaffoldGuard(unittest.TestCase):

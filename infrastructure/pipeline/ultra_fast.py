@@ -1677,6 +1677,63 @@ def _new_findings(before, after):
     return sorted(set(after) - set(before))
 
 
+_QUOTED_LITERAL = re.compile(r'"([^"\n]{2,60})"')
+
+
+def _requirement_tokens(tree):
+    """Concrete literals the requirement leaves name, normalized for lookup.
+
+    Requirement packs quote every label, placeholder and product name the
+    evaluator will look up ("Sign in", "Global navigation"). Whether those
+    literals survive in the sources is deterministic and independent of how a
+    file was refactored, so it can state objectively that a refine pass deleted
+    implemented behaviour. JSON keys and identifiers ("regular_price") are not
+    user-visible text and are skipped.
+    """
+    parts = []
+    for rid in tree.leaves:
+        record = tree.requirements.get(rid) or {}
+        parts.append(str(record.get("name", "")))
+        parts.append(str(record.get("description", "")))
+        parts.append(tree.concatenated_steps(rid))
+    tokens = set()
+    for literal in _QUOTED_LITERAL.findall("\n".join(parts)):
+        literal = " ".join(literal.split())
+        if len(literal) < 3 or not any(char.isalpha() for char in literal):
+            continue
+        if re.fullmatch(r"[a-z_]+", literal):
+            continue
+        # Quoted text next to an unquoted JSON value ("key": false) is not a label.
+        if any(char in literal for char in "{}<>\\/`") or "(role=" in literal:
+            continue
+        if literal[0] in ":,;" or literal[-1] in ":,;":
+            continue
+        tokens.add(literal.casefold())
+    return tokens
+
+
+def _flattened_source(files):
+    """All source text on one line, so a literal split across JSX lines matches."""
+    return " ".join(re.sub(r"\s+", " ", text) for text in files.values()).casefold()
+
+
+def _coverage_retreat(tokens, before, after):
+    """Tokens the refine dropped, tokens it added, and whether that is a retreat.
+
+    A pass that renames one label loses and gains one token: no signal. Only a
+    clear net loss (at least five literals and one percent of all literals)
+    counts against keeping the pass, so a stray rewording cannot revert it.
+    """
+    before_text = _flattened_source(before)
+    after_text = _flattened_source(after)
+    lost = sorted(token for token in tokens
+        if token in before_text and token not in after_text)
+    gained = sorted(token for token in tokens
+        if token not in before_text and token in after_text)
+    threshold = max(5, len(tokens) // 100 + 1)
+    return lost, gained, len(lost) >= threshold and len(lost) > len(gained)
+
+
 def _restore_app(output, existing, files):
     """Put the pre-refine sources back and drop files the refine created."""
     for path, content in existing.items():
@@ -1691,10 +1748,15 @@ def refine_application(model, requirements, output, arc_dir, console):
 
     Refine is a second full-application sample: on PS it rewrote 2-14 files and
     changed the score in both directions. A build that still compiles is not
-    proof of improvement. When ULTRA_FAST_REFINE_GUARD is on, the pass is
-    reverted if it introduces static defects the base did not have; that switch
-    is off by default because static findings do not show whether a pass made
-    the application better (see the measured rollback note below).
+    proof of improvement. Two gates judge the pass; both compare the refined
+    sources with the base, never the pass with an ideal:
+
+    * ULTRA_FAST_REFINE_COVERAGE (on): revert when the refined sources stop
+      naming literals the requirements quote, a deterministic content-loss
+      signal.
+    * ULTRA_FAST_REFINE_GUARD (off): revert on new static findings. Off by
+      default because a single duplicate heading reverted a 12-file refine on
+      SO (32/66), so findings stay advisory (see docs/SELF-TESTS-FEASIBILITY.md).
     """
     existing = _source_files(output)
     before = _static_findings(existing)
@@ -1734,6 +1796,24 @@ def refine_application(model, requirements, output, arc_dir, console):
         _restore_app(output, existing, files)
         console.show("Ultra-fast | Refine reverted", build["output"][-3000:])
         return {"status": "REVERTED", "error": build["output"][-8000:]}
+    coverage = {"tokens": 0, "lost": 0, "gained": 0}
+    retreat = False
+    if _flag("ULTRA_FAST_REFINE_COVERAGE"):
+        try:
+            tokens = _requirement_tokens(RequirementTree(yaml.safe_load(requirements)))
+        except (yaml.YAMLError, TypeError, ValueError, KeyError, AttributeError):
+            tokens = set()
+        if tokens:
+            lost, gained, retreat = _coverage_retreat(tokens, existing, merged)
+            coverage = {"tokens": len(tokens), "lost": len(lost),
+                "gained": len(gained), "lost_samples": lost[:8]}
+    if retreat:
+        _restore_app(output, existing, files)
+        console.show("Ultra-fast | Refine reverted",
+            f"It dropped {coverage['lost']} required literals and added "
+            f"{coverage['gained']}:\n" + "\n".join(coverage["lost_samples"]))
+        return {"status": "REVERTED", "reason": "requirement coverage regressed",
+            "coverage": coverage}
     introduced = _new_findings(before, _static_findings(merged))
     # Off by default: a single duplicate heading reverted a 12-file refine on SO
     # (32/66), and the same rule reverted another 14-file pass (16/66), while
@@ -1746,7 +1826,7 @@ def refine_application(model, requirements, output, arc_dir, console):
             "It introduced static defects the base did not have:\n" + "\n".join(introduced[:8]))
         return {"status": "REVERTED", "reason": "static findings worsened",
             "new_findings": introduced[:8]}
-    return {"status": "GREEN", "changed": sorted(files)}
+    return {"status": "GREEN", "changed": sorted(files), "coverage": coverage}
 
 
 AUDIT_SUFFIX = """
