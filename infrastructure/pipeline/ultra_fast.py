@@ -1213,6 +1213,12 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     skipped = []
     timed_out_groups = set()
     known_issues = []
+    # Stability telemetry: the same demands can produce very different builds
+    # (upstream sampling is not reproducible), so record what the pipeline
+    # itself changed on the way - splits, retries, rewrites - next to the score.
+    stability = {"planned_groups": initial_total, "parts": 0, "timeouts": 0,
+        "retries": 0, "splits": 0, "shell_rewrites": 0, "page_guard_splits": 0,
+        "first_part_files": None}
     while queue:
         if attempts >= max_attempts:
             skipped = [list(group) for group in queue]
@@ -1229,6 +1235,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         leaf_ids = queue.pop(0)
         part += 1
         attempts += 1
+        stability["parts"] = part
         total = max(initial_total, part + len(queue))
         part_yaml = _part_yaml(root, nodes, leaf_ids)
         part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
@@ -1264,17 +1271,22 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             smaller = _split_group(leaf_ids)
             action = _timeout_action(leaf_ids, error, timed_out_groups)
+            if _timeout_error(error):
+                stability["timeouts"] += 1
             if action == "retry":
+                stability["retries"] += 1
                 queue.insert(0, leaf_ids)
                 console.show(f"Ultra-fast | Part {part}/{total} timed out; "
                     "retrying the same group", str(error)[:400])
                 continue
             if action == "split":
+                stability["splits"] += 1
                 queue = smaller + queue
                 console.show(f"Ultra-fast | Part {part}/{total} timed out twice; split into "
                     f"{len(smaller)} smaller groups", str(error)[:400])
                 continue
             # Other failures are often transient; retry the same group once.
+            stability["retries"] += 1
             console.show(f"Ultra-fast | Part {part}/{total} failed; retrying once",
                 str(error)[:1000])
             try:
@@ -1285,6 +1297,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 if smaller:
                     # Keep the remaining requirements: two halves are usually
                     # small enough to fit the proxy limit when four leaves are not.
+                    stability["splits"] += 1
                     queue = smaller + queue
                     console.show(
                         f"Ultra-fast | Part {part}/{total} split into "
@@ -1307,6 +1320,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                     break
                 continue
         if _shell_rewrite(files, bool(all_files)):
+            stability["shell_rewrites"] += 1
             console.show(f"Ultra-fast | Part {part}/{total} rewrote the application shell",
                 "Retrying with a request for new page/component files.")
             payload["correction"] = {"error": (
@@ -1330,6 +1344,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         files, split_page = _page_guard(model, prompt, payload, files, all_files,
             part, total, part_reasoning, console)
         if split_page:
+            stability["page_guard_splits"] += 1
             smaller = _split_group(leaf_ids)
             if smaller:
                 queue = smaller + queue
@@ -1343,6 +1358,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             continue
         _write(files, output)
         all_files.update(files)
+        if part == 1:
+            stability["first_part_files"] = len(files)
         failures = 0
         completed.append(leaf_ids)
         # Carry source-visible defects into the next part instead of paying for a
@@ -1371,7 +1388,15 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             total, total, console)
     if final["returncode"]:
         raise ValueError("Ultra-fast generation did not produce a building application")
-    report = _chunk_report(completed, failed, skipped, total, aborted, all_files)
+    stability["failed_groups"] = len(failed)
+    stability["skipped_groups"] = len(skipped)
+    console.show("Ultra-fast | Stability",
+        f"planned {stability['planned_groups']} groups, {stability['parts']} parts, "
+        f"timeouts {stability['timeouts']}, retries {stability['retries']}, "
+        f"splits {stability['splits']}, rewrites {stability['shell_rewrites']}, "
+        f"first part {stability['first_part_files']} files")
+    report = _chunk_report(completed, failed, skipped, total, aborted, all_files,
+        stability)
     # Advisory for now: the role probe still mixes in legitimate repeats of one
     # name on several screens, so it is reported and not yet sent to the model.
     if _flag("ULTRA_FAST_PROBES"):
@@ -1381,18 +1406,21 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     return report
 
 
-def _chunk_report(completed, failed, skipped, total, aborted, files):
+def _chunk_report(completed, failed, skipped, total, aborted, files, stability=None):
     """A building application is not a complete one.
 
     The time or attempt budget can stop the queue early; unfinished groups must
     be reported instead of a GREEN status that hides the missing requirements.
+    Stability counters travel with the report so two runs of the same demands
+    can be compared on what the pipeline did, not only on how they scored.
     """
     return {"status": "PARTIAL" if (failed or skipped) else "GREEN",
         "mode": "chunked", "parts": completed, "failed_parts": failed,
         "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
         "files": sorted(files), "duplicate_pages": _duplicate_pages(files),
         "duplicate_controls": _duplicate_controls(files),
-        "static_findings": _static_findings(files)}
+        "static_findings": _static_findings(files),
+        "stability": stability or {}}
 
 
 def _required_placeholders(text):

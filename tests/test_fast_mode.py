@@ -638,6 +638,20 @@ class PayloadOrder(unittest.TestCase):
         self.assertEqual(index, {"frontend/src/pages/B.tsx": ""})
 
 
+class StabilityReport(unittest.TestCase):
+    def test_the_report_carries_the_stability_counters(self):
+        report = _chunk_report([["A"]], [], [], 3, False, {}, {
+            "planned_groups": 3, "parts": 1, "timeouts": 0, "splits": 1,
+            "retries": 0, "shell_rewrites": 0, "first_part_files": 4})
+        self.assertEqual(report["stability"]["planned_groups"], 3)
+        self.assertEqual(report["stability"]["splits"], 1)
+        self.assertEqual(report["stability"]["first_part_files"], 4)
+
+    def test_the_report_keeps_working_without_counters(self):
+        report = _chunk_report([["A"]], [], [], 1, False, {})
+        self.assertEqual(report["stability"], {})
+
+
 class PageGuard(unittest.TestCase):
     existing = {"frontend/src/pages/Detail.tsx": "<h1>Question detail</h1>"}
 
