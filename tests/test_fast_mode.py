@@ -21,11 +21,32 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
-    _branch_chunks, _scaffold_guard, _scoped_files,
+    _branch_chunks, _maybe_entry_repair, _orphan_findings,
+    _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
+
+
+class EntryRepair(unittest.TestCase):
+    imported = {"frontend/src/App.tsx": "import { Home } from './pages/Home';",
+        "frontend/src/pages/Home.tsx": "<h1>Home</h1>"}
+    orphaned = {"frontend/src/App.tsx": "export function App() { return null; }",
+        "frontend/src/pages/Home.tsx": "<h1>Home</h1>"}
+
+    def test_a_page_no_route_imports_is_reported(self):
+        findings = _orphan_findings(self.orphaned)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("Home.tsx", findings[0])
+
+    def test_an_imported_page_is_not_reported(self):
+        self.assertEqual(_orphan_findings(self.imported), [])
+
+    def test_repair_is_off_by_default(self):
+        with patch.dict(os.environ, {}, clear=True),                 patch("infrastructure.pipeline.ultra_fast._request_part") as request:
+            self.assertIsNone(_maybe_entry_repair(Mock(), "", Path("."), Path("."), Mock()))
+        request.assert_not_called()
 
 
 class BranchChunking(unittest.TestCase):

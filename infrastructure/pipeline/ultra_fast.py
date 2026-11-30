@@ -1973,6 +1973,50 @@ def _audit_says_complete(report, gaps):
         and not report.get("skipped_parts"))
 
 
+ENTRY_REPAIR = """
+
+ENTRY REPAIR: The application builds, but these page files are never imported,
+so no route can render them. Wire each one into the router (App.tsx or the
+router module) and link it from the navigation the requirement names for it.
+Preserve every existing route, page and feature; return complete contents of
+only the files you change.
+"""
+
+
+def _orphan_findings(files):
+    """Page files no route imports (the one entry-point defect a source check sees)."""
+    return [finding for finding in _static_findings(files, limit=60)
+        if "is never imported" in finding]
+
+
+def _maybe_entry_repair(model, requirements, output, arc_dir, console):
+    """Give unreachable pages one repair call; off until measured on real runs."""
+    if not _flag("ULTRA_FAST_ENTRY_REPAIR", "0"):
+        return None
+    existing = _source_files(output)
+    orphans = _orphan_findings(existing)
+    if not orphans:
+        return {"status": "SKIPPED", "reason": "every page is imported"}
+    payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
+        "correction": {"error": "These pages are unreachable:\n" + "\n".join(orphans)}})
+    try:
+        files = _request_part(model, _instructions({}) + ENTRY_REPAIR, payload,
+            require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        console.show("Ultra-fast | Entry repair unavailable", str(error)[:1000])
+        return {"status": "SKIPPED", "error": str(error)[:1000]}
+    if not files:
+        return {"status": "SKIPPED", "reason": "no files returned"}
+    _write(files, output)
+    build = _repair(model, output, arc_dir, {**existing, **files}, requirements, 1, 1, console)
+    if build["returncode"]:
+        _restore_app(output, existing, files)
+        console.show("Ultra-fast | Entry repair reverted", build["output"][-2000:])
+        return {"status": "REVERTED", "error": build["output"][-4000:]}
+    console.show("Ultra-fast | Entry repair changed files", "\n".join(sorted(files)))
+    return {"status": "GREEN", "changed": sorted(files), "orphans": orphans[:8]}
+
+
 def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_count):
     if report.get("aborted"):
         report["refine"] = {"status": "SKIPPED", "reason": "upstream failures"}
@@ -1999,6 +2043,10 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
             report["refine"] = {"status": "SKIPPED", "reason": "audit found no gaps"}
             save_json(arc_dir / "ultra_fast.json", report)
             return report
+    entry = _maybe_entry_repair(model, requirements, output, arc_dir, console)
+    if entry is not None:
+        report["entry_repair"] = entry
+        save_json(arc_dir / "ultra_fast.json", report)
     result = refine_application(model, requirements, output, arc_dir, console)
     report["refine"] = result
     save_json(arc_dir / "ultra_fast.json", report)
