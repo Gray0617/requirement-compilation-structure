@@ -22,12 +22,40 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
-    _apply_edits, _plan_application,
+    _apply_edits, _plan_application, _compile_single,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
+
+
+class SinglePassRetry(unittest.TestCase):
+    requirements = "id: ROOT\nname: Notes\nchildren: []"
+    monolith = {"frontend/src/App.tsx": "export function App() { return null; }"}
+    modular = {"frontend/src/App.tsx": "export function App() { return <Home/>; }",
+        "frontend/src/pages/Home.tsx": "<h1>Home</h1>"}
+
+    def run_single(self, env, retried):
+        with patch.dict(os.environ, env, clear=True),                 patch("infrastructure.pipeline.ultra_fast._request_part",
+                    side_effect=[self.monolith, retried]) as request,                 patch("infrastructure.pipeline.ultra_fast._write"),                 patch("infrastructure.pipeline.ultra_fast.save_json"),                 patch("infrastructure.pipeline.ultra_fast._repair",
+                    side_effect=[{"returncode": 1, "output": "boom"},
+                        {"returncode": 0, "output": ""}]):
+            report, files = _compile_single(Mock(), self.requirements, Path("."),
+                Path("."), Mock(), [], {})
+        return report, files, request
+
+    def test_retry_is_off_by_default(self):
+        report, files, request = self.run_single({}, self.modular)
+        self.assertIsNone(report)
+        self.assertEqual(request.call_count, 1)
+
+    def test_one_modular_retry_replaces_the_chunked_fallback(self):
+        report, files, request = self.run_single({"ULTRA_FAST_SINGLE_RETRY": "1"},
+            self.modular)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(report["status"], "GREEN")
+        self.assertIn("frontend/src/pages/Home.tsx", files)
 
 
 class PlanFirst(unittest.TestCase):

@@ -1286,6 +1286,35 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     save_json(arc_dir / "ultra_fast.json", {"status": "GREEN" if build["returncode"] == 0 else "REPAIRING",
         "mode": "single", "files": sorted(all_files),
         "failure": None if build["returncode"] == 0 else build["output"][-8000:]})
+    if build["returncode"] and _flag("ULTRA_FAST_SINGLE_RETRY", "0"):
+        # A monolithic single response that does not build costs the chunked
+        # fallback three or more calls; one modular retry is cheaper (measured
+        # 2026-11-30: Keep fell back to 3 parts twice at ¥1.26-1.34).
+        console.show("Ultra-fast | Single pass did not build; retrying modular",
+            f"{len(files)} files in the first response")
+        retry_payload = _payload({"requirements_yaml": requirements,
+            "file_contract": _contract(), "seed_accounts": accounts,
+            "role_contracts": contracts, "existing_files": all_files,
+            "critical_entries": critical,
+            "correction": {"error": "The single-response application did not build. "
+                "Return a modular file map instead of one monolithic file."}})
+        try:
+            retried = _request_part(model,
+                _instructions(contracts, _shared_state(requirements)) + SINGLE_RETRY
+                + (CRITICAL_ENTRIES_RULE if critical else ""),
+                retry_payload, require_app=True)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            console.show("Ultra-fast | Modular retry unavailable", str(error)[:600])
+            retried = None
+        if retried and len(retried) >= 2:
+            _write(retried, output)
+            candidates = {**all_files, **retried}
+            build = _repair(model, output, arc_dir, candidates, requirements, 1, 1, console)
+            if build["returncode"] == 0:
+                all_files = candidates
+                files = retried
+                console.show("Ultra-fast | Modular retry built",
+                    f"{len(retried)} files")
     if build["returncode"]:
         return None, all_files
     return {"status": "GREEN", "mode": "single", "files": sorted(all_files)}, all_files
@@ -1784,6 +1813,15 @@ _CONTRACT_ROLES = {
     "progressbar", "img",
 }
 
+
+SINGLE_RETRY = """
+
+MODULAR RETRY: The previous response came back as one monolithic file and did
+not build. Return the application again as a small file map: App.tsx for the
+router plus one file per page under frontend/src/pages and one per shared
+component under frontend/src/components. Keep every feature, label and role
+from requirements_yaml.
+"""
 
 PLAN_SUFFIX = """
 
