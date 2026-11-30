@@ -952,10 +952,22 @@ def _duplicate_controls(files, roots=("frontend/src/pages/", "frontend/src/compo
     return {label: paths for label, paths in seen.items() if len(paths) > 1}
 
 
+_NON_DESTINATION_HEADING = re.compile(
+    r"(not found|not available|loading|error|failed|unauthorized|forbidden|\b40[34]\b)", re.I)
+
+
 def _duplicate_pages(files):
-    """Headings implemented by more than one page file: the router can only use one."""
+    """Headings implemented by more than one page file: the router can only use one.
+
+    Error and loading states are not destinations: measured 2026-11-30, two SO
+    pages both rendered "Question not found" and the page guard called it a
+    duplicate destination. Filtering those keeps the guard for real collisions
+    such as two "Wishlist" pages.
+    """
     seen = {}
     for path, heading in _page_headings(files).items():
+        if _NON_DESTINATION_HEADING.search(heading):
+            continue
         seen.setdefault(heading.lower(), []).append(path)
     return {heading: paths for heading, paths in seen.items() if len(paths) > 1}
 

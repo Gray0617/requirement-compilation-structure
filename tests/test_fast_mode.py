@@ -844,6 +844,16 @@ class PageGuard(unittest.TestCase):
             {"frontend/src/pages/Thread.tsx": "<h1>Question detail</h1>"})
         self.assertEqual(list(added), ["question detail"])
 
+    def test_two_error_states_are_not_a_duplicate_destination(self):
+        # Measured 2026-11-30 (SO): QuestionPage and QuestionDetailPage both
+        # render "Question not found" as their error state.
+        pages = {"frontend/src/pages/QuestionPage.tsx": "<h1>Question not found</h1>",
+            "frontend/src/pages/QuestionDetailPage.tsx": "<h1>Question not found</h1>"}
+        self.assertEqual(_duplicate_pages(pages), {})
+        added = _new_duplicates({}, {**self.existing, **pages},
+            {"frontend/src/pages/Thread.tsx": "<h1>Loading question</h1>"})
+        self.assertEqual(added, {})
+
     def test_extending_the_existing_page_is_not_new(self):
         added = _new_duplicates({}, self.existing,
             {"frontend/src/pages/Detail.tsx": "<h1>Question detail</h1><p>x</p>"})
