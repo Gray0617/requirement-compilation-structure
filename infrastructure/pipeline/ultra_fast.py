@@ -2014,7 +2014,8 @@ def refine_application(model, requirements, output, arc_dir, console):
     existing = _source_files(output)
     before = _static_findings(existing)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
-    critical = _critical_entries(requirements)         if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
+    critical = _critical_entries(requirements) \
+        if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
@@ -2146,7 +2147,10 @@ def _maybe_entry_repair(model, requirements, output, arc_dir, console):
     orphans = _orphan_findings(existing)
     if not orphans:
         return {"status": "SKIPPED", "reason": "every page is imported"}
+    critical = _critical_entries(requirements) \
+        if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
+        "critical_entries": critical,
         "correction": {"error": "These pages are unreachable:\n" + "\n".join(orphans)}})
     try:
         files = _request_part(model, _instructions({}) + ENTRY_REPAIR
