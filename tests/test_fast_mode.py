@@ -22,11 +22,56 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
+    _apply_edits, _plan_application,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
+
+
+class PlanFirst(unittest.TestCase):
+    def test_a_plan_is_returned_when_the_model_supplies_one(self):
+        model = Mock()
+        model.generate_json.return_value = {"plan": {"files": [{"path":
+            "frontend/src/App.tsx", "purpose": "router"}], "routes": []}}
+        with patch.dict(os.environ, {"ULTRA_FAST_PLAN": "1"}, clear=True):
+            plan = _plan_application(model, "id: ROOT\nchildren: []", Mock())
+        self.assertEqual(plan["files"][0]["path"], "frontend/src/App.tsx")
+
+    def test_a_response_without_files_is_not_a_plan(self):
+        model = Mock()
+        model.generate_json.return_value = {"plan": {"routes": []}}
+        self.assertIsNone(_plan_application(model, "id: ROOT", Mock()))
+
+
+class TargetedEdits(unittest.TestCase):
+    base = {"frontend/src/App.tsx": "export function App() { return <div/>; }",
+        "frontend/src/pages/Home.tsx": "<h1>Home</h1>\n<p>Welcome</p>"}
+
+    def test_a_patch_returns_the_whole_changed_file(self):
+        value = {"edits": [{"path": "frontend/src/pages/Home.tsx",
+            "find": "<p>Welcome</p>", "replace": "<p>Welcome back</p>"}]}
+        changed = _apply_edits(value, self.base)
+        self.assertEqual(list(changed), ["frontend/src/pages/Home.tsx"])
+        self.assertEqual(changed["frontend/src/pages/Home.tsx"],
+            "<h1>Home</h1>\n<p>Welcome back</p>")
+
+    def test_a_find_text_must_occur_exactly_once(self):
+        value = {"edits": [{"path": "frontend/src/pages/Home.tsx",
+            "find": "<", "replace": "<span>"}]}
+        with self.assertRaises(ValueError):
+            _apply_edits(value, self.base)
+
+    def test_a_patch_cannot_target_a_file_that_was_not_sent(self):
+        value = {"edits": [{"path": "frontend/src/pages/Other.tsx",
+            "find": "x", "replace": "y"}]}
+        with self.assertRaises(ValueError):
+            _apply_edits(value, self.base)
+
+    def test_patches_are_off_without_a_base(self):
+        with self.assertRaises(ValueError):
+            _valid_files({"edits": []}, require_app=False)
 
 
 class CriticalEntries(unittest.TestCase):

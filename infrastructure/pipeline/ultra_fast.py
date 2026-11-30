@@ -382,8 +382,48 @@ COMPILER_OWNED = {"frontend/src/main.tsx", "frontend/src/ui-runtime.ts"}
 SINGLE_PASS_CHARS = 20_000
 
 
-def _valid_files(value, require_app=True):
+EDITS_RULE = """
+
+PATCHES: To change a small part of a file you were given in existing_files, you
+may return {"edits": [{"path": "frontend/src/...", "find": "<exact text that
+occurs once>", "replace": "<new text>"}]} instead of the whole file. Each find
+must match exactly once in that file. Use "files" for new files or a rewrite
+of most of a file. Return one of the two shapes, never both.
+"""
+
+
+def _apply_edits(value, base):
+    """Apply find/replace patches to the files the model was shown."""
+    edits = value.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise ValueError('"edits" must be a non-empty list')
+    changed = {}
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise ValueError("Every edit must be an object")
+        path = edit.get("path")
+        find = edit.get("find")
+        replace = edit.get("replace")
+        if not all(isinstance(item, str) for item in (path, find, replace)):
+            raise ValueError("Every edit needs string path, find and replace")
+        path = path.replace("\\", "/").lstrip("./")
+        if path in COMPILER_OWNED or not path.startswith(FILE_PREFIX):
+            raise ValueError(f"Edit targets a file this compiler owns: {path}")
+        if path not in base:
+            raise ValueError(f"Edits can only change existing_files; {path} was not sent")
+        if not find:
+            raise ValueError("An edit's find text must not be empty")
+        text = changed.get(path, base[path])
+        if text.count(find) != 1:
+            raise ValueError(f"An edit's find text must occur exactly once in {path}")
+        changed[path] = text.replace(find, replace)
+    return changed
+
+
+def _valid_files(value, require_app=True, base=None):
     """Return a clean path->content map, or raise a repairable response error."""
+    if isinstance(value, dict) and "edits" in value and base is not None:
+        return _apply_edits(value, base)
     if not isinstance(value, dict) or not isinstance(value.get("files"), dict):
         raise ValueError('Response must contain a "files" object mapping paths to source text')
     files = {}
@@ -738,12 +778,13 @@ def _payload(parts, full_context=False):
         order = ("file_contract", "seed_accounts", "required_placeholders",
             "existing_files", "existing_pages", "existing_controls",
             "implemented_files", "requirements_yaml", "role_contracts",
-            "critical_entries", "missing_seed_accounts", "known_issues", "correction")
+            "critical_entries", "plan", "missing_seed_accounts", "known_issues",
+            "correction")
     else:
         order = ("file_contract", "seed_accounts", "required_placeholders",
             "implemented_files", "requirements_yaml", "role_contracts", "critical_entries",
-            "existing_files", "existing_pages", "existing_controls", "missing_seed_accounts",
-            "known_issues", "correction")
+            "plan", "existing_files", "existing_pages", "existing_controls",
+            "missing_seed_accounts", "known_issues", "correction")
     ranked = {key: parts[key] for key in order if key in parts}
     ranked.update({key: value for key, value in parts.items() if key not in ranked})
     return ranked
@@ -1148,17 +1189,18 @@ def _request_part(model, prompt, payload, require_app, reasoning=None):
     """Request one file map, retrying once on a malformed response."""
     response = None
     reasoning = reasoning or _reasoning(model)
+    base = payload.get("existing_files") if _flag("ULTRA_FAST_EDITS", "0") else None
     try:
         response = model.generate_json(prompt, payload, temperature=0.0,
             reasoning=reasoning)
-        return _valid_files(response, require_app=require_app)
+        return _valid_files(response, require_app=require_app, base=base)
     except RuntimeError:
         raise
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         payload["correction"] = {"error": str(error), "previous_response": response}
         response = model.generate_json(prompt, payload, temperature=0.0,
             reasoning=reasoning)
-        return _valid_files(response, require_app=require_app)
+        return _valid_files(response, require_app=require_app, base=base)
 
 
 
@@ -1369,6 +1411,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         accounts, done=None, critical=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
+    plan = _plan_application(model, requirements, console)         if _flag("ULTRA_FAST_PLAN", "0") else None
+    if plan:
+        save_json(arc_dir / "plan.json", plan)
     done = done or set()
     queue = [group for group in _chunks(tree, depth=_requirement_depth(root))
         if not set(group) <= done]
@@ -1416,6 +1461,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             "seed_accounts": accounts, "role_contracts": part_contracts}
         if critical:
             payload["critical_entries"] = critical
+        if plan:
+            payload["plan"] = plan
         full_context = _flag("ULTRA_FAST_FULL_CONTEXT", "0")
         if all_files:
             if full_context:
@@ -1437,7 +1484,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             payload = _payload(payload, full_context=full_context)
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total)
-            + (CRITICAL_ENTRIES_RULE if critical else ""))
+            + (CRITICAL_ENTRIES_RULE if critical else "")
+            + (PLAN_RULE if plan else "")
+            + (EDITS_RULE if all_files and _flag("ULTRA_FAST_EDITS", "0") else ""))
         part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
@@ -1736,6 +1785,25 @@ _CONTRACT_ROLES = {
 }
 
 
+PLAN_SUFFIX = """
+
+PLAN FIRST: Before any implementation part is generated, produce the application
+plan this run will follow. Return exactly {"plan": {"files": [{"path":
+"frontend/src/...", "purpose": "<short>"}], "routes": [{"path": "/...", "page":
+"<file>"}], "shared_entries": ["<accessible name>", ...]}}. Name every page and
+component you intend, one line per file, and do not implement anything yet.
+"""
+
+PLAN_RULE = """
+
+PLAN: plan lists the files, routes and shared entries this run follows. Use the
+planned paths and route names; extend the plan only when a requirement needs a
+file it does not list. Every route the requirements name must appear in the
+plan and stay reachable.
+
+"""
+
+
 CRITICAL_ENTRIES_RULE = """
 
 CRITICAL ENTRIES: critical_entries lists the shared entry controls — the
@@ -1746,6 +1814,23 @@ accessible name, keep it reachable from every page the requirement allows, and
 route it to the destination the requirement names. A shared entry that is
 missing, duplicated or routed wrongly breaks every scenario that crosses it.
 """
+
+
+def _plan_application(model, requirements, console):
+    """One planning call: the file/route map every later part follows."""
+    payload = _payload({"requirements_yaml": requirements, "file_contract": _contract()})
+    try:
+        response = model.generate_json(_instructions({}) + PLAN_SUFFIX, payload,
+            temperature=0.0, reasoning=_reasoning(model))
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        console.show("Ultra-fast | Plan unavailable", str(error)[:500])
+        return None
+    plan = response.get("plan") if isinstance(response, dict) else None
+    if not isinstance(plan, dict) or not plan.get("files"):
+        return None
+    console.show("Ultra-fast | Plan files", ", ".join(str(entry.get("path"))
+        for entry in plan["files"][:20] if isinstance(entry, dict)))
+    return plan
 
 
 def _critical_entries(requirements, limit=12, minimum=3, tree=None):
@@ -1945,7 +2030,9 @@ def refine_application(model, requirements, output, arc_dir, console):
     try:
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements))
-            + (CRITICAL_ENTRIES_RULE if critical else ""), payload, require_app=False)
+            + (CRITICAL_ENTRIES_RULE if critical else "")
+            + (EDITS_RULE if _flag("ULTRA_FAST_EDITS", "0") else ""),
+            payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
         return {"status": "SKIPPED", "error": str(error)[:1000]}
