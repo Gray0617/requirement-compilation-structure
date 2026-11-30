@@ -108,6 +108,12 @@ This is a self-contained web application. Follow these rules:
 - Use the exact role the requirement states. Do not substitute link for button,
   button for link, navigation for a labelled sidebar, or a generic div for a
   dialog/region/status.
+- When the requirement lists the logo, cart, sign-in or search among the ways a
+  visitor navigates (for example "Users navigate through 'Logo', 'CLOTHES',
+  'Sign in' and 'Cart'"), render those controls as descendants of the named
+  navigation region, not beside it in a separate header row. Hidden tests scope
+  them to the navigation (nav >> link "Logo"), so a logo outside the nav is not
+  found even though it is visible.
 - When a requirement names an ARIA widget by role (a grid whose cells are
   gridcell, a tablist with tab panels, a menu with menuitem entries, a tree or a
   listbox), put those exact role attributes on the elements and give the
