@@ -738,11 +738,11 @@ def _payload(parts, full_context=False):
         order = ("file_contract", "seed_accounts", "required_placeholders",
             "existing_files", "existing_pages", "existing_controls",
             "implemented_files", "requirements_yaml", "role_contracts",
-            "missing_seed_accounts", "known_issues", "correction")
+            "critical_entries", "missing_seed_accounts", "known_issues", "correction")
     else:
         order = ("file_contract", "seed_accounts", "required_placeholders",
-            "implemented_files", "requirements_yaml", "role_contracts", "existing_files",
-            "existing_pages", "existing_controls", "missing_seed_accounts",
+            "implemented_files", "requirements_yaml", "role_contracts", "critical_entries",
+            "existing_files", "existing_pages", "existing_controls", "missing_seed_accounts",
             "known_issues", "correction")
     ranked = {key: parts[key] for key in order if key in parts}
     ranked.update({key: value for key, value in parts.items() if key not in ranked})
@@ -1220,12 +1220,17 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     return _build(output)
 
 
-def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts):
+def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts,
+        critical=None):
     """Try one file-map response; return (report, files) or (None, current_files)."""
-    payload = _payload({"requirements_yaml": requirements, "file_contract": _contract(),
-        "seed_accounts": accounts, "role_contracts": contracts})
+    payload = {"requirements_yaml": requirements, "file_contract": _contract(),
+        "seed_accounts": accounts, "role_contracts": contracts}
+    if critical:
+        payload["critical_entries"] = critical
+    payload = _payload(payload)
     try:
-        files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
+        files = _request_part(model, _instructions(contracts, _shared_state(requirements))
+            + (CRITICAL_ENTRIES_RULE if critical else ""),
             payload, require_app=True)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Single pass unavailable; switching to continuation groups",
@@ -1361,7 +1366,7 @@ def _failure_budget():
 
 
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
-        accounts, done=None):
+        accounts, done=None, critical=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
     done = done or set()
@@ -1409,6 +1414,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": part_contracts}
+        if critical:
+            payload["critical_entries"] = critical
         full_context = _flag("ULTRA_FAST_FULL_CONTEXT", "0")
         if all_files:
             if full_context:
@@ -1429,7 +1436,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 payload["known_issues"] = known_issues
             payload = _payload(payload, full_context=full_context)
         prompt = (_instructions(part_contracts, shared_state)
-            + PHASED_SUFFIX.format(part=part, total=total))
+            + PHASED_SUFFIX.format(part=part, total=total)
+            + (CRITICAL_ENTRIES_RULE if critical else ""))
         part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
@@ -1728,6 +1736,58 @@ _CONTRACT_ROLES = {
 }
 
 
+CRITICAL_ENTRIES_RULE = """
+
+CRITICAL ENTRIES: critical_entries lists the shared entry controls — the
+navigation landmarks, links, search boxes, tabs and named regions that the most
+scenarios cross — with the declared role and the number of requirement leaves
+that name it. Render each one exactly once per page with the declared role and
+accessible name, keep it reachable from every page the requirement allows, and
+route it to the destination the requirement names. A shared entry that is
+missing, duplicated or routed wrongly breaks every scenario that crosses it.
+"""
+
+
+def _critical_entries(requirements, limit=12, minimum=3, tree=None):
+    """Names the most requirement leaves depend on: the shared entries.
+
+    A requirement pack names a control in every scenario that crosses it ("Cart",
+    "Global navigation", "Personal center menu"). Counting the leaves that name
+    each role-declared control approximates the in-degree of that control in the
+    requirement graph without parsing every sentence: a name used by three or
+    more leaves is a shared entry point, and getting it wrong breaks all of them.
+    """
+    if tree is None:
+        try:
+            tree = RequirementTree(requirements if isinstance(requirements, dict)
+                else yaml.safe_load(requirements))
+        except (yaml.YAMLError, TypeError, ValueError, KeyError, AttributeError):
+            return []
+    mentions = {}
+    roles = {}
+    for rid in tree.leaves:
+        record = tree.requirements.get(rid) or {}
+        text = " ".join((str(record.get("name", "")),
+            str(record.get("description", "")), tree.concatenated_steps(rid)))
+        named = set()
+        for name, role in _ROLE_DECL.findall(text):
+            name = " ".join(name.split())
+            if len(name) < 3 or any(char in name for char in "<>{}"):
+                continue
+            named.add(name)
+            roles.setdefault(name, set()).add(role.lower())
+        for name in named:
+            mentions[name] = mentions.get(name, 0) + 1
+    entry_roles = {"link", "navigation", "searchbox", "tab", "tablist",
+        "combobox", "region"}
+    entries = [{"name": name, "leaves": count, "role": role}
+        for name, count in mentions.items()
+        if count >= minimum and len(roles[name]) == 1
+        for role in roles[name] if role in entry_roles]
+    entries.sort(key=lambda entry: (-entry["leaves"], entry["name"]))
+    return entries[:limit]
+
+
 def _role_contracts(text):
     """Collect exact accessible names the requirement assigns to explicit roles."""
     contracts = {}
@@ -1869,6 +1929,7 @@ def refine_application(model, requirements, output, arc_dir, console):
     existing = _source_files(output)
     before = _static_findings(existing)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
+    critical = _critical_entries(requirements)         if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
@@ -1876,14 +1937,15 @@ def refine_application(model, requirements, output, arc_dir, console):
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
-        "role_contracts": contracts})
+        "role_contracts": contracts,
+        "critical_entries": critical})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
     os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
         max(int(previous_timeout or 0), 600))
     try:
         files = _request_part(model,
-            _refine_prompt(contracts, _shared_state(requirements)), payload,
-            require_app=False)
+            _refine_prompt(contracts, _shared_state(requirements))
+            + (CRITICAL_ENTRIES_RULE if critical else ""), payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
         return {"status": "SKIPPED", "error": str(error)[:1000]}
@@ -2000,8 +2062,8 @@ def _maybe_entry_repair(model, requirements, output, arc_dir, console):
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "correction": {"error": "These pages are unreachable:\n" + "\n".join(orphans)}})
     try:
-        files = _request_part(model, _instructions({}) + ENTRY_REPAIR, payload,
-            require_app=False)
+        files = _request_part(model, _instructions({}) + ENTRY_REPAIR
+            + (CRITICAL_ENTRIES_RULE if critical else ""), payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Entry repair unavailable", str(error)[:1000])
         return {"status": "SKIPPED", "error": str(error)[:1000]}
@@ -2142,11 +2204,12 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
     model = TextModel()
     accounts = _seed_accounts(requirements)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
+    critical = _critical_entries(requirements, tree=tree)         if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
     single_char_limit = int(os.getenv("ULTRA_FAST_SINGLE_CHARS", "60000"))
     files = {}
     if len(requirements) <= single_char_limit:
         report, files = _compile_single(model, requirements, output, arc_dir, console,
-            accounts, contracts)
+            accounts, contracts, critical)
         if report is not None:
             report = _maybe_refine(model, requirements, output, arc_dir, console, report,
                 len(tree.leaves))
@@ -2164,7 +2227,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
             f"{len(existing)} existing files preserved.")
         files = existing
     report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console,
-        files, accounts, done)
+        files, accounts, done, critical)
     report = _maybe_refine(model, requirements, output, arc_dir, console, report,
         len(tree.leaves))
     return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)

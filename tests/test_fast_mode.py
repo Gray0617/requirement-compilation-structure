@@ -21,12 +21,42 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
-    _branch_chunks, _maybe_entry_repair, _orphan_findings,
+    _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
 from infrastructure.stages.database.prebuilt import render_table_sql
+
+
+class CriticalEntries(unittest.TestCase):
+    pack = {
+        "id": "ROOT", "name": "Shop", "description": {"text": "A storefront."},
+        "scenarios": [],
+        "children": [
+            {"id": f"REQ-{index}", "name": f"Flow {index}", "description": {"text": text},
+             "scenarios": [], "children": []}
+            for index, text in enumerate([
+                'Open "Cart"(role=link) and press "Save"(role=button).',
+                'The "Cart"(role=link) count updates after "Save"(role=button).',
+                'Use "Cart"(role=link) or "Wishlist"(role=link), then "Save"(role=button).',
+                '"Wishlist"(role=link) opens the list.',
+                'Press "Save"(role=button) again.'], start=1)],
+    }
+
+    def test_a_shared_entry_link_is_reported_with_its_degree(self):
+        entries = _critical_entries(self.pack, minimum=3)
+        self.assertEqual([entry["name"] for entry in entries], ["Cart"])
+        self.assertEqual(entries[0]["leaves"], 3)
+        self.assertEqual(entries[0]["role"], "link")
+
+    def test_per_record_actions_are_not_entry_points(self):
+        names = [entry["name"] for entry in _critical_entries(self.pack, minimum=2)]
+        self.assertNotIn("Save", names)
+
+    def test_a_name_below_the_threshold_is_skipped(self):
+        names = [entry["name"] for entry in _critical_entries(self.pack, minimum=4)]
+        self.assertEqual(names, [])
 
 
 class EntryRepair(unittest.TestCase):
