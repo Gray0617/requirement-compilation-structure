@@ -22,7 +22,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _critical_entries,
-    _apply_edits, _edits_mode, _plan_skeleton, _compile_single,
+    _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
@@ -114,64 +114,6 @@ children:
 
     def test_no_page_labels_means_no_plan(self):
         self.assertIsNone(_plan_skeleton("id: ROOT\nchildren: []"))
-
-
-class TargetedEdits(unittest.TestCase):
-    base = {"frontend/src/App.tsx": "export function App() { return <div/>; }",
-        "frontend/src/pages/Home.tsx": "<h1>Home</h1>\n<p>Welcome</p>"}
-
-    def test_a_patch_returns_the_whole_changed_file(self):
-        value = {"edits": [{"path": "frontend/src/pages/Home.tsx",
-            "find": "<p>Welcome</p>", "replace": "<p>Welcome back</p>"}]}
-        changed = _apply_edits(value, self.base)
-        self.assertEqual(list(changed), ["frontend/src/pages/Home.tsx"])
-        self.assertEqual(changed["frontend/src/pages/Home.tsx"],
-            "<h1>Home</h1>\n<p>Welcome back</p>")
-
-    def test_a_find_text_must_occur_exactly_once(self):
-        value = {"edits": [{"path": "frontend/src/pages/Home.tsx",
-            "find": "<", "replace": "<span>"}]}
-        with self.assertRaises(ValueError):
-            _apply_edits(value, self.base)
-
-    def test_a_patch_cannot_target_a_file_that_was_not_sent(self):
-        value = {"edits": [{"path": "frontend/src/pages/Other.tsx",
-            "find": "x", "replace": "y"}]}
-        with self.assertRaises(ValueError):
-            _apply_edits(value, self.base)
-
-    def test_patches_are_off_without_a_base(self):
-        with self.assertRaises(ValueError):
-            _valid_files({"edits": []}, require_app=False)
-
-    def test_a_response_may_combine_edits_with_new_files(self):
-        value = {"edits": [{"path": "frontend/src/pages/Home.tsx",
-            "find": "<p>Welcome</p>", "replace": "<p>Welcome back</p>"}],
-            "files": {"frontend/src/pages/New.tsx": "<h1>New</h1>"}}
-        changed = _valid_files(value, require_app=False, base=self.base)
-        self.assertEqual(sorted(changed),
-            ["frontend/src/pages/Home.tsx", "frontend/src/pages/New.tsx"])
-        self.assertIn("Welcome back", changed["frontend/src/pages/Home.tsx"])
-
-    def test_strict_mode_is_selected_by_the_environment_value(self):
-        with patch.dict(os.environ, {"ULTRA_FAST_EDITS": "strict"}, clear=True):
-            self.assertEqual(_edits_mode(), "strict")
-        with patch.dict(os.environ, {"ULTRA_FAST_EDITS": "1"}, clear=True):
-            self.assertEqual(_edits_mode(), "permissive")
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(_edits_mode(), "off")
-
-    def test_request_counts_which_response_shape_the_model_chose(self):
-        model = Mock()
-        model.generate_json.return_value = {"edits": [{"path":
-            "frontend/src/pages/Home.tsx", "find": "<p>Welcome</p>",
-            "replace": "<p>Hi</p>"}]}
-        stats = {}
-        with patch.dict(os.environ, {"ULTRA_FAST_EDITS": "strict"}, clear=True):
-            files = _request_part(model, "p", {"existing_files": self.base},
-                require_app=False, stats=stats)
-        self.assertEqual(stats, {"edit_responses": 1, "edits_sent": 1})
-        self.assertIn("frontend/src/pages/Home.tsx", files)
 
 
 class CriticalEntries(unittest.TestCase):

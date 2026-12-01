@@ -382,72 +382,8 @@ COMPILER_OWNED = {"frontend/src/main.tsx", "frontend/src/ui-runtime.ts"}
 SINGLE_PASS_CHARS = 20_000
 
 
-EDITS_RULE = """
-
-PATCHES: To change a small part of a file you were given in existing_files, you
-may return {"edits": [{"path": "frontend/src/...", "find": "<exact text that
-occurs once>", "replace": "<new text>"}]} instead of the whole file. Each find
-must match exactly once in that file. Use "files" for new files or a rewrite
-of most of a file. Return one of the two shapes, never both.
-"""
-
-EDITS_STRICT_RULE = """
-
-PATCHES REQUIRED: existing_files lists the files this part extends. Any change
-to one of those files must be returned as {"edits": [{"path": "frontend/src/...",
-"find": "<exact text that occurs once>", "replace": "<new text>"}]}; do not
-resend unchanged files and do not rewrite a whole existing file unless this part
-replaces most of it. New files go in a separate "files" object in the same
-response. Each find must match exactly once in the file you were sent.
-"""
-
-
-def _edits_mode():
-    """off / permissive / strict, from ULTRA_FAST_EDITS."""
-    value = os.getenv("ULTRA_FAST_EDITS", "0").strip().lower()
-    if value in {"strict", "require", "required"}:
-        return "strict"
-    return "permissive" if value not in {"", "0", "false", "no", "off"} else "off"
-
-
-def _apply_edits(value, base):
-    """Apply find/replace patches to the files the model was shown."""
-    edits = value.get("edits")
-    if not isinstance(edits, list) or not edits:
-        raise ValueError('"edits" must be a non-empty list')
-    changed = {}
-    for edit in edits:
-        if not isinstance(edit, dict):
-            raise ValueError("Every edit must be an object")
-        path = edit.get("path")
-        find = edit.get("find")
-        replace = edit.get("replace")
-        if not all(isinstance(item, str) for item in (path, find, replace)):
-            raise ValueError("Every edit needs string path, find and replace")
-        path = path.replace("\\", "/").lstrip("./")
-        if path in COMPILER_OWNED or not path.startswith(FILE_PREFIX):
-            raise ValueError(f"Edit targets a file this compiler owns: {path}")
-        if path not in base:
-            raise ValueError(f"Edits can only change existing_files; {path} was not sent")
-        if not find:
-            raise ValueError("An edit's find text must not be empty")
-        text = changed.get(path, base[path])
-        if text.count(find) != 1:
-            raise ValueError(f"An edit's find text must occur exactly once in {path}")
-        changed[path] = text.replace(find, replace)
-    return changed
-
-
-def _valid_files(value, require_app=True, base=None):
+def _valid_files(value, require_app=True):
     """Return a clean path->content map, or raise a repairable response error."""
-    if isinstance(value, dict) and "edits" in value and base is not None:
-        changed = _apply_edits(value, base)
-        extra = value.get("files")
-        if extra is not None:
-            if not isinstance(extra, dict):
-                raise ValueError('"files" must be an object when returned with edits')
-            changed.update(_valid_files({"files": extra}, require_app=False))
-        return changed
     if not isinstance(value, dict) or not isinstance(value.get("files"), dict):
         raise ValueError('Response must contain a "files" object mapping paths to source text')
     files = {}
@@ -1156,39 +1092,21 @@ def _part_reasoning(part):
     return os.getenv("ULTRA_FAST_CHUNK_REASONING", "").strip().lower() or None
 
 
-def _request_part(model, prompt, payload, require_app, reasoning=None, stats=None):
-    """Request one file map, retrying once on a malformed response.
-
-    ``stats`` counts response shapes when supplied, so an experiment can tell
-    "the model never chose edits" apart from "edits did not save tokens".
-    """
+def _request_part(model, prompt, payload, require_app, reasoning=None):
+    """Request one file map, retrying once on a malformed response."""
     response = None
     reasoning = reasoning or _reasoning(model)
-    base = payload.get("existing_files") if _edits_mode() != "off" else None
     try:
         response = model.generate_json(prompt, payload, temperature=0.0,
             reasoning=reasoning)
-        _count_shape(stats, response)
-        return _valid_files(response, require_app=require_app, base=base)
+        return _valid_files(response, require_app=require_app)
     except RuntimeError:
         raise
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         payload["correction"] = {"error": str(error), "previous_response": response}
         response = model.generate_json(prompt, payload, temperature=0.0,
             reasoning=reasoning)
-        _count_shape(stats, response)
-        return _valid_files(response, require_app=require_app, base=base)
-
-
-def _count_shape(stats, response):
-    """Record whether a response used edits or whole files."""
-    if stats is None:
-        return
-    edit = isinstance(response, dict) and "edits" in response
-    shape = "edit_responses" if edit else "file_responses"
-    stats[shape] = stats.get(shape, 0) + 1
-    if edit:
-        stats["edits_sent"] = stats.get("edits_sent", 0) + len(response.get("edits") or [])
+        return _valid_files(response, require_app=require_app)
 
 
 
@@ -1462,8 +1380,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     # itself changed on the way - splits, retries, rewrites - next to the score.
     stability = {"planned_groups": initial_total, "parts": 0, "timeouts": 0,
         "retries": 0, "splits": 0, "shell_rewrites": 0, "page_guard_splits": 0,
-        "scaffold_retries": 0, "first_part_files": None,
-        "edit_responses": 0, "file_responses": 0}
+        "scaffold_retries": 0, "first_part_files": None}
     while queue:
         if attempts >= max_attempts:
             skipped = [list(group) for group in queue]
@@ -1511,19 +1428,16 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             if known_issues and _flag("ULTRA_FAST_STATIC_ISSUES"):
                 payload["known_issues"] = known_issues
             payload = _payload(payload, full_context=full_context)
-        edits_mode = _edits_mode()
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total)
             + (GATED_RULE if gated else "")
-            + (PLAN_RULE if plan else "")
-            + (EDITS_STRICT_RULE if all_files and edits_mode == "strict" else
-                EDITS_RULE if all_files and edits_mode == "permissive" else ""))
+            + (PLAN_RULE if plan else ""))
         part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
         try:
             files = _request_part(model, prompt, payload, require_app=not all_files,
-                reasoning=part_reasoning, stats=stability)
+                reasoning=part_reasoning)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             smaller = _split_group(leaf_ids)
             action = _timeout_action(leaf_ids, error, timed_out_groups)
@@ -1547,7 +1461,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 str(error)[:1000])
             try:
                 files = _request_part(model, prompt, payload, require_app=not all_files,
-                    reasoning=part_reasoning, stats=stability)
+                    reasoning=part_reasoning)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as retry:
                 smaller = _split_group(leaf_ids)
                 if smaller:
@@ -1657,9 +1571,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         f"timeouts {stability['timeouts']}, retries {stability['retries']}, "
         f"splits {stability['splits']}, rewrites {stability['shell_rewrites']}, "
         f"scaffold retries {stability['scaffold_retries']}, "
-        f"first part {stability['first_part_files']} files, "
-        f"edit responses {stability.get('edit_responses', 0)}, "
-        f"file responses {stability.get('file_responses', 0)}")
+        f"first part {stability['first_part_files']} files")
     report = _chunk_report(completed, failed, skipped, total, aborted, all_files,
         stability)
     # Advisory for now: the role probe still mixes in legitimate repeats of one
@@ -2151,8 +2063,7 @@ def refine_application(model, requirements, output, arc_dir, console):
     try:
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements))
-            + (GATED_RULE if gated else "")
-            + (EDITS_RULE if _flag("ULTRA_FAST_EDITS", "0") else ""),
+            + (GATED_RULE if gated else ""),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
