@@ -1312,7 +1312,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     shared_state = _shared_state(requirements)
     gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     plan = None
-    if _flag("ULTRA_FAST_PLAN_SKELETON", "0"):
+    if _flag("ULTRA_FAST_PLAN_SKELETON", "1"):
         plan = _plan_skeleton(requirements)
         if plan:
             console.show("Ultra-fast | Plan skeleton",
