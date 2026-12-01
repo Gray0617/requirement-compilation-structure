@@ -24,7 +24,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
     _apply_edits, _plan_application, _plan_skeleton, _compile_single,
     _branch_map, _entry_audit, _maybe_entry_audit,
-    _scaffold_guard, _scoped_files,
+    _scaffold_guard, _bundled_pages, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -1131,6 +1131,33 @@ class ScaffoldGuard(unittest.TestCase):
         result, stability, _ = self.guard(self.monolith, retried=self.monolith)
         self.assertEqual(result, self.monolith)
         self.assertEqual(stability["scaffold_retries"], 1)
+
+    bundled = {"frontend/src/App.tsx": "export function App() { return <main/> }",
+        "frontend/src/pages/Storefront.tsx":
+            "<h1>Home</h1><h1>Category</h1><h1>Cart</h1>",
+        "frontend/src/components/Header.tsx": "<header/>"}
+
+    def test_a_first_part_that_bundles_destinations_is_retried(self):
+        result, stability, request = self.guard(self.bundled, retried=self.modular)
+        self.assertEqual(result, self.modular)
+        self.assertEqual(stability["scaffold_retries"], 1)
+        request.assert_called_once()
+
+    def test_a_retry_that_still_bundles_keeps_the_original(self):
+        result, _, _ = self.guard(self.bundled, retried=self.bundled)
+        self.assertEqual(result, self.bundled)
+
+    def test_two_headings_in_one_page_are_not_bundling(self):
+        files = {"frontend/src/App.tsx": "export function App() { return <main/> }",
+            "frontend/src/pages/Checkout.tsx":
+                "<h1>Checkout</h1><h1>Order confirmation</h1>",
+            "frontend/src/components/Box.tsx": "<section/>"}
+        with patch.dict(os.environ, {"ULTRA_FAST_SCAFFOLD_GUARD": "1"}, clear=True), \
+                patch("infrastructure.pipeline.ultra_fast._request_part") as request:
+            result = _scaffold_guard(Mock(), "p", {}, files, ["A"] * 4, 1,
+                None, Mock(), {"scaffold_retries": 0})
+        self.assertEqual(result, files)
+        request.assert_not_called()
 
     def test_a_small_first_group_is_left_alone(self):
         with patch.dict(os.environ, {"ULTRA_FAST_SCAFFOLD_GUARD": "1"}, clear=True), \

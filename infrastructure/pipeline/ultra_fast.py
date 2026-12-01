@@ -1406,34 +1406,66 @@ def _page_guard(model, prompt, payload, files, all_files, part, total, reasoning
     return files, True
 
 
+def _bundled_pages(files, threshold=3):
+    """Page files that render several destinations instead of one.
+
+    Measured 2026-12-01 (PS): the first part decided the architecture. One
+    sample bundled six destinations inside a single pages/ file (49/86); the
+    other wrote one file per destination (76/86). Checkout and product pages
+    legitimately render two headings (form and confirmation, or product and
+    not-found), so only three or more distinct headings count as bundling.
+    """
+    bundled = []
+    for path, text in files.items():
+        if not path.startswith("frontend/src/pages/"):
+            continue
+        headings = {match.strip() for match in _HEADING.findall(text) if match.strip()}
+        if len(headings) >= threshold:
+            bundled.append(path)
+    return bundled
+
+
 def _scaffold_guard(model, prompt, payload, files, leaf_ids, part, reasoning, console,
         stability):
-    """Retry a monolithic first part once, asking for one file per destination.
+    """Retry a first part that is monolithic or bundles destinations.
 
     Measured 2026-11-28 on SO: an eight-leaf first part returned a single
     App.tsx in two runs (12/66 and 54/66), while a four-leaf first part produced
     an eighteen-file scaffold (58/66); later chunks then split the monolith into
     duplicate pages. Requiring separate page files makes the starting
     architecture depend on the requirement pack rather than on one sample.
+
+    Measured 2026-12-01 on PS: a first part that kept every modular file but
+    bundled six destinations in one pages/ file scored 49/86 while a one-file-
+    per-destination scaffold scored 76/86, so bundling is retried too.
     """
     if not _flag("ULTRA_FAST_SCAFFOLD_GUARD", "0"):
         return files
-    if part != 1 or len(leaf_ids) < 4 or len(files) > 2:
+    if part != 1 or len(leaf_ids) < 4:
+        return files
+    bundled = _bundled_pages(files)
+    if len(files) > 2 and not bundled:
         return files
     stability["scaffold_retries"] += 1
+    detail = f"{len(files)} file(s)"
+    if bundled:
+        detail += "; bundled destinations in " + ", ".join(sorted(bundled))
     console.show(f"Ultra-fast | Part {part} started monolithic",
-        f"{len(files)} file(s); asking for one file per destination")
+        f"{detail}; asking for one file per destination")
     payload["correction"] = {"error": (
         "Start the application modular: return App.tsx for routing plus one file "
         "per destination under frontend/src/pages (shared pieces under "
-        "frontend/src/components). Do not put every page inside App.tsx, and "
+        "frontend/src/components). Do not put several destinations inside one "
+        "page file and do not put every page inside App.tsx, and "
         "keep every route declared in the requirements.")}
     try:
         retried = _request_part(model, prompt, payload, require_app=True,
             reasoning=reasoning)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
         return files
-    return retried if len(retried) > 2 else files
+    if len(retried) <= 2 or _bundled_pages(retried):
+        return files
+    return retried
 
 
 def _timeout_error(error):
