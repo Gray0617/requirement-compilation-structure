@@ -22,7 +22,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
-    _apply_edits, _plan_application, _plan_skeleton, _compile_single,
+    _apply_edits, _edits_mode, _plan_application, _plan_skeleton, _compile_single,
     _branch_map, _entry_audit, _maybe_entry_audit,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
@@ -158,6 +158,35 @@ class TargetedEdits(unittest.TestCase):
     def test_patches_are_off_without_a_base(self):
         with self.assertRaises(ValueError):
             _valid_files({"edits": []}, require_app=False)
+
+    def test_a_response_may_combine_edits_with_new_files(self):
+        value = {"edits": [{"path": "frontend/src/pages/Home.tsx",
+            "find": "<p>Welcome</p>", "replace": "<p>Welcome back</p>"}],
+            "files": {"frontend/src/pages/New.tsx": "<h1>New</h1>"}}
+        changed = _valid_files(value, require_app=False, base=self.base)
+        self.assertEqual(sorted(changed),
+            ["frontend/src/pages/Home.tsx", "frontend/src/pages/New.tsx"])
+        self.assertIn("Welcome back", changed["frontend/src/pages/Home.tsx"])
+
+    def test_strict_mode_is_selected_by_the_environment_value(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_EDITS": "strict"}, clear=True):
+            self.assertEqual(_edits_mode(), "strict")
+        with patch.dict(os.environ, {"ULTRA_FAST_EDITS": "1"}, clear=True):
+            self.assertEqual(_edits_mode(), "permissive")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_edits_mode(), "off")
+
+    def test_request_counts_which_response_shape_the_model_chose(self):
+        model = Mock()
+        model.generate_json.return_value = {"edits": [{"path":
+            "frontend/src/pages/Home.tsx", "find": "<p>Welcome</p>",
+            "replace": "<p>Hi</p>"}]}
+        stats = {}
+        with patch.dict(os.environ, {"ULTRA_FAST_EDITS": "strict"}, clear=True):
+            files = _request_part(model, "p", {"existing_files": self.base},
+                require_app=False, stats=stats)
+        self.assertEqual(stats, {"edit_responses": 1, "edits_sent": 1})
+        self.assertIn("frontend/src/pages/Home.tsx", files)
 
 
 class CriticalEntries(unittest.TestCase):
