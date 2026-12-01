@@ -1281,41 +1281,6 @@ def _page_guard(model, prompt, payload, files, all_files, part, total, reasoning
     return files, True
 
 
-def _scaffold_guard(model, prompt, payload, files, leaf_ids, part, reasoning, console,
-        stability):
-    """Retry a monolithic first part once, asking for one file per destination.
-
-    Measured 2026-11-28 on SO: an eight-leaf first part returned a single
-    App.tsx in two runs (12/66 and 54/66), while a four-leaf first part produced
-    an eighteen-file scaffold (58/66); later chunks then split the monolith into
-    duplicate pages. Requiring separate page files makes the starting
-    architecture depend on the requirement pack rather than on one sample.
-
-    A page-bundling rule (>=3 h1 in one pages/ file) was tried on 2026-12-01 and
-    removed: the platform's best SO sample (58/66) keeps 12 destinations in one
-    file, and bundled and unbundled builds reach both ends of the score range.
-    Bundling is a stylistic choice of the sample, not a quality defect.
-    """
-    if not _flag("ULTRA_FAST_SCAFFOLD_GUARD", "0"):
-        return files
-    if part != 1 or len(leaf_ids) < 4 or len(files) > 2:
-        return files
-    stability["scaffold_retries"] += 1
-    console.show(f"Ultra-fast | Part {part} started monolithic",
-        f"{len(files)} file(s); asking for one file per destination")
-    payload["correction"] = {"error": (
-        "Start the application modular: return App.tsx for routing plus one file "
-        "per destination under frontend/src/pages (shared pieces under "
-        "frontend/src/components). Do not put every page inside App.tsx, and "
-        "keep every route declared in the requirements.")}
-    try:
-        retried = _request_part(model, prompt, payload, require_app=True,
-            reasoning=reasoning)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-        return files
-    return retried if len(retried) > 2 else files
-
-
 def _timeout_error(error):
     """True when the failure is a read/request timeout rather than a bad response."""
     text = str(error).lower()
@@ -1380,7 +1345,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     # itself changed on the way - splits, retries, rewrites - next to the score.
     stability = {"planned_groups": initial_total, "parts": 0, "timeouts": 0,
         "retries": 0, "splits": 0, "shell_rewrites": 0, "page_guard_splits": 0,
-        "scaffold_retries": 0, "first_part_files": None}
+        "first_part_files": None}
     while queue:
         if attempts >= max_attempts:
             skipped = [list(group) for group in queue]
@@ -1489,9 +1454,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                         f"{failures} consecutive failures; keeping the partial application.")
                     break
                 continue
-        if part == 1 and not all_files:
-            files = _scaffold_guard(model, prompt, payload, files, leaf_ids, part,
-                part_reasoning, console, stability)
         if _shell_rewrite(files, bool(all_files)):
             stability["shell_rewrites"] += 1
             console.show(f"Ultra-fast | Part {part}/{total} rewrote the application shell",
@@ -1570,7 +1532,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         f"planned {stability['planned_groups']} groups, {stability['parts']} parts, "
         f"timeouts {stability['timeouts']}, retries {stability['retries']}, "
         f"splits {stability['splits']}, rewrites {stability['shell_rewrites']}, "
-        f"scaffold retries {stability['scaffold_retries']}, "
         f"first part {stability['first_part_files']} files")
     report = _chunk_report(completed, failed, skipped, total, aborted, all_files,
         stability)

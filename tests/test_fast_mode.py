@@ -24,7 +24,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _critical_entries,
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
-    _scaffold_guard, _scoped_files,
+    _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -971,47 +971,6 @@ class RefineCoverage(unittest.TestCase):
         self.assertTrue(retreat)
         self.assertGreaterEqual(len(lost), 5)
         self.assertEqual(gained, [])
-
-
-class ScaffoldGuard(unittest.TestCase):
-    monolith = {"frontend/src/App.tsx": "export function App() { return <main/> }"}
-    modular = {"frontend/src/App.tsx": "export function App() { return <main/> }",
-        "frontend/src/pages/Home.tsx": "<h1>Home</h1>",
-        "frontend/src/pages/Booking.tsx": "<h1>Booking</h1>"}
-
-    def guard(self, files, leaves=4, retried=None):
-        stability = {"scaffold_retries": 0}
-        with patch.dict(os.environ, {"ULTRA_FAST_SCAFFOLD_GUARD": "1"}, clear=True), \
-                patch("infrastructure.pipeline.ultra_fast._request_part",
-                    return_value=retried or files) as request:
-            result = _scaffold_guard(Mock(), "p", {}, files, ["A"] * leaves, 1,
-                None, Mock(), stability)
-        return result, stability, request
-
-    def test_guard_is_off_by_default(self):
-        with patch.dict(os.environ, {}, clear=True):
-            result = _scaffold_guard(Mock(), "p", {}, self.monolith, ["A"] * 4, 1,
-                None, Mock(), {"scaffold_retries": 0})
-        self.assertEqual(result, self.monolith)
-
-    def test_a_monolithic_first_part_is_retried_and_replaced(self):
-        result, stability, request = self.guard(self.monolith, retried=self.modular)
-        self.assertIn("frontend/src/pages/Home.tsx", result)
-        self.assertEqual(stability["scaffold_retries"], 1)
-        request.assert_called_once()
-
-    def test_a_retry_that_stays_monolithic_keeps_the_original(self):
-        result, stability, _ = self.guard(self.monolith, retried=self.monolith)
-        self.assertEqual(result, self.monolith)
-        self.assertEqual(stability["scaffold_retries"], 1)
-
-    def test_a_small_first_group_is_left_alone(self):
-        with patch.dict(os.environ, {"ULTRA_FAST_SCAFFOLD_GUARD": "1"}, clear=True), \
-                patch("infrastructure.pipeline.ultra_fast._request_part") as request:
-            result = _scaffold_guard(Mock(), "p", {}, self.monolith, ["A", "B"], 1,
-                None, Mock(), {"scaffold_retries": 0})
-        self.assertEqual(result, self.monolith)
-        request.assert_not_called()
 
 
 class PageGuard(unittest.TestCase):
