@@ -1334,7 +1334,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     completed, failed = [], []
     branches = _branch_map(root)
     owners = {}
-    branch_files = _flag("ULTRA_FAST_BRANCH_FILES", "0")
+    branch_files = _flag("ULTRA_FAST_BRANCH_FILES", "1")
     part, attempts, failures = 0, 0, 0
     aborted = False
     skipped = []
