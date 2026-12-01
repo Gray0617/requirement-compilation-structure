@@ -1187,7 +1187,7 @@ class AdaptiveGroups(unittest.TestCase):
 
     def test_default_budget_is_generous(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(_chunk_budget(), (30, 3000))
+            self.assertEqual(_chunk_budget(), (30, 4200))
         with patch.dict(os.environ, {"ULTRA_FAST_MAX_ATTEMPTS": "10",
                 "ULTRA_FAST_TIME_BUDGET_SECONDS": "600"}, clear=True):
             self.assertEqual(_chunk_budget(), (10, 600))

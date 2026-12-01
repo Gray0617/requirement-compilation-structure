@@ -1295,7 +1295,7 @@ def _chunk_budget():
         except ValueError:
             return default
     return (number("ULTRA_FAST_MAX_ATTEMPTS", 30),
-        number("ULTRA_FAST_TIME_BUDGET_SECONDS", 3000))
+        number("ULTRA_FAST_TIME_BUDGET_SECONDS", 4200))
 
 
 def _failure_budget():
@@ -2270,7 +2270,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
     # single-run latency; local single runs at 300 s complete without failures.
     # Allow that headroom, and fall back to smaller groups on real timeouts.
     os.environ.setdefault("FAST_MODEL_TIMEOUT_SECONDS",
-        os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "300"))
+        os.getenv("ULTRA_FAST_MODEL_TIMEOUT_SECONDS", "420"))
     model = TextModel()
     accounts = _seed_accounts(requirements)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
