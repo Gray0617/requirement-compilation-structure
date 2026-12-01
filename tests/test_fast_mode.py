@@ -22,7 +22,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
-    _apply_edits, _plan_application, _compile_single,
+    _apply_edits, _plan_application, _plan_skeleton, _compile_single,
+    _branch_map,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
@@ -71,6 +72,63 @@ class PlanFirst(unittest.TestCase):
         model = Mock()
         model.generate_json.return_value = {"plan": {"routes": []}}
         self.assertIsNone(_plan_application(model, "id: ROOT", Mock()))
+
+
+class PlanSkeleton(unittest.TestCase):
+    requirements = """
+id: ROOT
+name: Shop
+children:
+- id: REQ-1
+  name: Cart
+  description:
+    text: '"Cart"(role=link) opens the basket.'
+  image:
+  - reference: reference/homepage.png
+    page: home
+  children:
+  - id: REQ-1.1
+    name: Checkout
+    description:
+      text: '"Checkout"(role=button) pays.'
+    image:
+    - reference: reference/checkout.png
+      page: checkout_confirmation
+"""
+
+    def test_one_page_per_pack_label_with_stable_routes(self):
+        plan = _plan_skeleton(self.requirements)
+        paths = [entry["path"] for entry in plan["files"]]
+        self.assertEqual(paths[0], "frontend/src/App.tsx")
+        self.assertIn("frontend/src/pages/Home.tsx", paths)
+        self.assertIn("frontend/src/pages/CheckoutConfirmation.tsx", paths)
+        routes = {route["path"]: route["page"] for route in plan["routes"]}
+        self.assertEqual(routes["/"], "frontend/src/pages/Home.tsx")
+        self.assertEqual(routes["/checkout-confirmation"],
+            "frontend/src/pages/CheckoutConfirmation.tsx")
+
+    def test_repeated_labels_appear_once(self):
+        text = ("id: ROOT\nname: Shop\nchildren:\n- id: REQ-1\n  name: A\n"
+            "  image:\n  - page: home\n  children:\n"
+            "  - id: REQ-1.1\n    name: B\n    image:\n    - page: home\n")
+        plan = _plan_skeleton(text)
+        paths = [entry["path"] for entry in plan["files"]]
+        self.assertEqual(paths.count("frontend/src/pages/Home.tsx"), 1)
+
+    def test_shared_entries_come_from_critical_labels(self):
+        leaves = "".join(f"""
+  - id: REQ-{index}.1
+    name: Step {index}
+    description:
+      text: '"Cart"(role=link) shows the basket.'
+""" for index in range(1, 4))
+        text = ("id: ROOT\nname: Shop\nchildren:\n- id: REQ-0\n  name: Entry\n"
+            "  image:\n  - page: home\n  children:" + leaves)
+        plan = _plan_skeleton(text)
+        self.assertIn("Cart", plan["shared_entries"])
+
+    def test_no_page_labels_means_no_plan(self):
+        self.assertIsNone(_plan_skeleton("id: ROOT\nchildren: []"))
 
 
 class TargetedEdits(unittest.TestCase):
@@ -610,6 +668,38 @@ class ModelTimeout(unittest.TestCase):
             model = TextModel()
             self.assertGreater(model.attempts, 1)
             self.assertEqual(model.client.max_retries, 2)
+
+
+class BranchFiles(unittest.TestCase):
+    root = {"id": "ROOT", "children": [
+        {"id": "REQ-1", "name": "Public", "children": [
+            {"id": "REQ-1.1", "name": "Home"},
+            {"id": "REQ-1.2", "name": "Search"}]},
+        {"id": "REQ-2", "name": "Account", "children": [
+            {"id": "REQ-2.1", "name": "Orders"}]}]}
+
+    def test_every_leaf_maps_to_its_top_level_branch(self):
+        self.assertEqual(_branch_map(self.root),
+            {"REQ-1.1": "REQ-1", "REQ-1.2": "REQ-1", "REQ-2.1": "REQ-2"})
+
+    def test_strict_scoping_keeps_this_branch_and_indexes_the_others(self):
+        files = {"frontend/src/App.tsx": "a" * 40,
+            "frontend/src/store.ts": "b" * 40,
+            "frontend/src/pages/Home.tsx": "x" * 40,
+            "frontend/src/pages/Orders.tsx": "y" * 40}
+        owners = {"frontend/src/pages/Home.tsx": {"REQ-1"},
+            "frontend/src/pages/Orders.tsx": {"REQ-2"}}
+        selected, index = _scoped_files(files, "Browse the home banner.",
+            budget=10000, owners=owners, branch=["REQ-1"], strict=True)
+        self.assertIn("frontend/src/pages/Home.tsx", selected)
+        self.assertNotIn("frontend/src/pages/Orders.tsx", selected)
+        self.assertEqual(list(index), ["frontend/src/pages/Orders.tsx"])
+
+    def test_small_applications_are_still_sent_whole_without_strict(self):
+        files = {"frontend/src/App.tsx": "a", "frontend/src/pages/Orders.tsx": "b"}
+        self.assertEqual(_scoped_files(files, "Home", budget=10000,
+            owners={"frontend/src/pages/Orders.tsx": {"REQ-2"}},
+            branch=["REQ-1"]), (files, {}))
 
 
 class ScopedExistingFiles(unittest.TestCase):
