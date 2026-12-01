@@ -2267,34 +2267,6 @@ def _audit_says_complete(report, gaps):
         and not report.get("skipped_parts"))
 
 
-ENTRY_REPAIR = """
-
-ENTRY REPAIR: The application builds, but these page files are never imported,
-so no route can render them. Wire each one into the router (App.tsx or the
-router module) and link it from the navigation the requirement names for it.
-Preserve every existing route, page and feature; return complete contents of
-only the files you change.
-"""
-
-
-def _orphan_findings(files):
-    """Page files no route imports (the one entry-point defect a source check sees)."""
-    return [finding for finding in _static_findings(files, limit=60)
-        if "is never imported" in finding]
-
-
-ENTRY_AUDIT = """
-
-ENTRY AUDIT: The application builds, but these shared entry controls are not
-rendered with the role and accessible name the requirement declares. They are
-entry points many scenarios cross, so a missing or mis-roled one fails every
-scenario that uses it. Add each to the shared component or page where the
-requirement places it, with the declared role and exact accessible name, and
-route it to the destination the requirement names. Preserve every existing
-route, page and feature; return complete contents of only the files you change.
-"""
-
-
 _DYNAMIC_LABEL = re.compile(
     r"aria-[Ll]abel\s*=\s*\{\s*(`[^`]*`|'[^']*'|\"[^\"]*\"|[^}]*)\}", re.S)
 
@@ -2323,116 +2295,6 @@ def _dynamic_entry(files, name):
     return False
 
 
-def _entry_audit(files, critical):
-    """(missing, advisory) for critical shared entries in the built source.
-
-    A shared entry can render through wrappers, labels or a component prop that
-    static role mapping cannot resolve (PS's Cart uses a custom Link's
-    ariaLabel, 12306's Nationality is a <select> named by an htmlFor label), so
-    only a name that appears nowhere in the source at all is safe to repair.
-    Controls that render with another role stay advisory: the existing probes
-    already mix legitimate repeats into that signal.
-    """
-    text = "\n".join(files.values())
-    missing, advisory = [], []
-    for entry in critical or []:
-        name = str(entry.get("name", "")).strip()
-        role = str(entry.get("role", "")).lower()
-        if not name or not role:
-            continue
-        if name not in text and not _dynamic_entry(files, name):
-            missing.append({"name": name, "role": role, "leaves": entry.get("leaves")})
-            continue
-        rendered = set()
-        for body in files.values():
-            rendered |= _render_roles(body, name)
-            if role in rendered:
-                break
-        if role not in rendered:
-            advisory.append({"name": name, "role": role, "leaves": entry.get("leaves"),
-                "rendered": sorted(rendered)})
-    return missing, advisory
-
-
-def _maybe_entry_audit(model, requirements, output, arc_dir, console, critical=None):
-    """Repair critical shared entries the built app does not render.
-
-    Entry repair only fires when a whole page file is orphaned, so on an
-    application that imports every page it never runs. Measured 2026-12-01
-    (PS 49/86): the failures sat inside the shared shell (checkout and account
-    flows), while every page was imported. Checking the declared controls by
-    name and role is independent of how the model organised files.
-    """
-    if not _flag("ULTRA_FAST_ENTRY_AUDIT", "0"):
-        return None
-    existing = _source_files(output)
-    critical = critical or _critical_entries(requirements)
-    findings, advisory = _entry_audit(existing, critical)
-    if not findings:
-        return {"status": "SKIPPED", "reason": "every shared entry appears in source",
-            "advisory": [{"name": item["name"], "role": item["role"],
-                "rendered": item["rendered"]} for item in advisory[:12]]}
-    missing = "\n".join(f'"{finding["name"]}" (role={finding["role"]}, named by '
-        f'{finding["leaves"]} requirement leaves)' for finding in findings[:12])
-    payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
-        "critical_entries": findings,
-        "correction": {"error": "Shared entries missing from the built app:\n" + missing}})
-    try:
-        files = _request_part(model, _instructions({}) + ENTRY_AUDIT
-            + CRITICAL_ENTRIES_RULE, payload, require_app=False)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-        console.show("Ultra-fast | Entry audit unavailable", str(error)[:1000])
-        return {"status": "SKIPPED", "error": str(error)[:1000]}
-    if not files:
-        return {"status": "SKIPPED", "reason": "no files returned"}
-    _write(files, output)
-    build = _repair(model, output, arc_dir, {**existing, **files}, requirements, 1, 1, console)
-    if build["returncode"]:
-        _restore_app(output, existing, files)
-        console.show("Ultra-fast | Entry audit reverted", build["output"][-2000:])
-        return {"status": "REVERTED", "error": build["output"][-4000:]}
-    remaining, advisory = _entry_audit(_source_files(output), critical)
-    console.show("Ultra-fast | Entry audit",
-        f"{len(findings)} missing, {len(remaining)} still missing; changed "
-        + ", ".join(sorted(files)))
-    return {"status": "GREEN", "missing": [finding["name"] for finding in findings],
-        "remaining": [finding["name"] for finding in remaining],
-        "advisory": [{"name": item["name"], "role": item["role"],
-            "rendered": item["rendered"]} for item in advisory[:12]],
-        "changed": sorted(files)}
-
-
-def _maybe_entry_repair(model, requirements, output, arc_dir, console):
-    """Give unreachable pages one repair call; off until measured on real runs."""
-    if not _flag("ULTRA_FAST_ENTRY_REPAIR", "0"):
-        return None
-    existing = _source_files(output)
-    orphans = _orphan_findings(existing)
-    if not orphans:
-        return {"status": "SKIPPED", "reason": "every page is imported"}
-    critical = _critical_entries(requirements) \
-        if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
-    payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
-        "critical_entries": critical,
-        "correction": {"error": "These pages are unreachable:\n" + "\n".join(orphans)}})
-    try:
-        files = _request_part(model, _instructions({}) + ENTRY_REPAIR
-            + (CRITICAL_ENTRIES_RULE if critical else ""), payload, require_app=False)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-        console.show("Ultra-fast | Entry repair unavailable", str(error)[:1000])
-        return {"status": "SKIPPED", "error": str(error)[:1000]}
-    if not files:
-        return {"status": "SKIPPED", "reason": "no files returned"}
-    _write(files, output)
-    build = _repair(model, output, arc_dir, {**existing, **files}, requirements, 1, 1, console)
-    if build["returncode"]:
-        _restore_app(output, existing, files)
-        console.show("Ultra-fast | Entry repair reverted", build["output"][-2000:])
-        return {"status": "REVERTED", "error": build["output"][-4000:]}
-    console.show("Ultra-fast | Entry repair changed files", "\n".join(sorted(files)))
-    return {"status": "GREEN", "changed": sorted(files), "orphans": orphans[:8]}
-
-
 def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_count):
     if report.get("aborted"):
         report["refine"] = {"status": "SKIPPED", "reason": "upstream failures"}
@@ -2459,20 +2321,9 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
             report["refine"] = {"status": "SKIPPED", "reason": "audit found no gaps"}
             save_json(arc_dir / "ultra_fast.json", report)
             return report
-    entry = _maybe_entry_repair(model, requirements, output, arc_dir, console)
-    if entry is not None:
-        report["entry_repair"] = entry
-        save_json(arc_dir / "ultra_fast.json", report)
     result = refine_application(model, requirements, output, arc_dir, console)
     report["refine"] = result
     save_json(arc_dir / "ultra_fast.json", report)
-    # The audit runs after refine so it judges the final build: refine already
-    # rewrites whole files with the full requirement pack, and repairing what it
-    # left missing costs no call when it left nothing missing.
-    audit = _maybe_entry_audit(model, requirements, output, arc_dir, console)
-    if audit is not None:
-        report["entry_audit"] = audit
-        save_json(arc_dir / "ultra_fast.json", report)
     if _flag("ULTRA_FAST_GATED_AUDIT", "0"):
         groups = _gated_groups(requirements)
         missing, advisory = _gated_findings(_source_files(output), groups)

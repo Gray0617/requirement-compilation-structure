@@ -21,9 +21,9 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
-_critical_entries, _maybe_entry_repair, _orphan_findings,
+    _critical_entries,
     _apply_edits, _edits_mode, _plan_skeleton, _compile_single,
-    _branch_map, _entry_audit, _maybe_entry_audit, _gated_groups, _gated_findings,
+    _branch_map, _gated_groups, _gated_findings,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
@@ -202,89 +202,6 @@ class CriticalEntries(unittest.TestCase):
     def test_a_name_below_the_threshold_is_skipped(self):
         names = [entry["name"] for entry in _critical_entries(self.pack, minimum=4)]
         self.assertEqual(names, [])
-
-
-class EntryRepair(unittest.TestCase):
-    imported = {"frontend/src/App.tsx": "import { Home } from './pages/Home';",
-        "frontend/src/pages/Home.tsx": "<h1>Home</h1>"}
-    orphaned = {"frontend/src/App.tsx": "export function App() { return null; }",
-        "frontend/src/pages/Home.tsx": "<h1>Home</h1>"}
-
-    def test_a_page_no_route_imports_is_reported(self):
-        findings = _orphan_findings(self.orphaned)
-        self.assertEqual(len(findings), 1)
-        self.assertIn("Home.tsx", findings[0])
-
-    def test_an_imported_page_is_not_reported(self):
-        self.assertEqual(_orphan_findings(self.imported), [])
-
-    def test_repair_is_off_by_default(self):
-        with patch.dict(os.environ, {}, clear=True),                 patch("infrastructure.pipeline.ultra_fast._request_part") as request:
-            self.assertIsNone(_maybe_entry_repair(Mock(), "", Path("."), Path("."), Mock()))
-        request.assert_not_called()
-
-
-class EntryAudit(unittest.TestCase):
-    critical = [{"name": "Cart", "role": "link", "leaves": 4},
-        {"name": "Answer by Helpful User", "role": "region", "leaves": 3}]
-    files = {"frontend/src/App.tsx": "<a aria-label='Cart' href='/cart'>Cart</a>"}
-
-    def test_a_name_absent_from_the_source_is_missing(self):
-        missing, advisory = _entry_audit(self.files, self.critical)
-        self.assertEqual([entry["name"] for entry in missing],
-            ["Answer by Helpful User"])
-        self.assertEqual(advisory, [])
-
-    def test_a_label_composed_at_runtime_is_not_missing(self):
-        files = dict(self.files)
-        files["frontend/src/pages/QuestionPage.tsx"] = (
-            "<section role='region' aria-label={'Answer by ' + author} />")
-        missing, _ = _entry_audit(files, self.critical)
-        self.assertEqual(missing, [])
-
-    def test_a_template_literal_label_is_not_missing(self):
-        files = dict(self.files)
-        files["frontend/src/pages/QuestionPage.tsx"] = (
-            "<section role='region' aria-label={`Answer by ${author}`} />")
-        missing, _ = _entry_audit(files, self.critical)
-        self.assertEqual(missing, [])
-
-    def test_a_rendered_entry_with_its_role_is_clean(self):
-        files = dict(self.files)
-        files["frontend/src/pages/Answer.tsx"] = (
-            "<section role='region' aria-label='Answer by Helpful User' />")
-        missing, advisory = _entry_audit(files, self.critical)
-        self.assertEqual((missing, advisory), ([], []))
-
-    def test_a_rendered_entry_with_another_role_is_only_advisory(self):
-        files = dict(self.files)
-        files["frontend/src/pages/Answer.tsx"] = (
-            "<form aria-label='Answer by Helpful User'><select/></form>")
-        missing, advisory = _entry_audit(files, self.critical)
-        self.assertEqual(missing, [])
-        self.assertEqual(advisory[0]["name"], "Answer by Helpful User")
-
-    def test_audit_is_off_by_default(self):
-        with patch.dict(os.environ, {}, clear=True),                 patch("infrastructure.pipeline.ultra_fast._request_part") as request:
-            self.assertIsNone(_maybe_entry_audit(Mock(), "", Path("."), Path("."), Mock()))
-        request.assert_not_called()
-
-    def test_the_repair_adds_a_missing_shared_entry(self):
-        with TemporaryDirectory() as folder:
-            output = Path(folder)
-            save = output / "frontend/src/App.tsx"
-            save.parent.mkdir(parents=True)
-            save.write_text(self.files["frontend/src/App.tsx"], encoding="utf-8")
-            fixed = {"frontend/src/App.tsx": self.files["frontend/src/App.tsx"]
-                + "<section role='region' aria-label='Answer by Helpful User' />"}
-            with patch.dict(os.environ, {"ULTRA_FAST_ENTRY_AUDIT": "1"}, clear=True),                     patch("infrastructure.pipeline.ultra_fast._critical_entries",
-                        return_value=self.critical),                     patch("infrastructure.pipeline.ultra_fast._request_part",
-                        return_value=fixed) as request,                     patch("infrastructure.pipeline.ultra_fast._repair",
-                        return_value={"returncode": 0, "output": ""}):
-                result = _maybe_entry_audit(Mock(), "", output, Path("."), Mock())
-        self.assertEqual(result["status"], "GREEN")
-        self.assertEqual(result["missing"], ["Answer by Helpful User"])
-        self.assertEqual(request.call_count, 1)
 
 
 class StepDenseChunking(unittest.TestCase):
