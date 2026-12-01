@@ -2313,6 +2313,34 @@ route, page and feature; return complete contents of only the files you change.
 """
 
 
+_DYNAMIC_LABEL = re.compile(
+    r"aria-[Ll]abel\s*=\s*\{\s*(`[^`]*`|'[^']*'|\"[^\"]*\"|[^}]*)\}", re.S)
+
+
+def _dynamic_entry(files, name):
+    """True when an aria-label expression can render this name at runtime.
+
+    Measured 2026-12-01 (SO): every build renders the answer region as
+    aria-label={'Answer by ' + author}, so the literal "Answer by Helpful User"
+    never appears in source while the built page exposes it. Treating that as a
+    missing entry spent a repair call on a control that already worked.
+    """
+    needle = name.lower()
+    for text in files.values():
+        for match in _DYNAMIC_LABEL.finditer(text):
+            expression = match.group(1)
+            literals = re.findall(r"['\"]([^'\"]{3,})['\"]", expression)
+            # A template literal keeps its static prefix before ${...}; that
+            # prefix is what a runtime label starts with.
+            literals += [part.split("${")[0] for part in
+                re.findall(r"`([^`]{3,})`", expression)]
+            for literal in literals:
+                literal = " ".join(literal.split()).lower()
+                if literal and (literal in needle or needle in literal):
+                    return True
+    return False
+
+
 def _entry_audit(files, critical):
     """(missing, advisory) for critical shared entries in the built source.
 
@@ -2330,7 +2358,7 @@ def _entry_audit(files, critical):
         role = str(entry.get("role", "")).lower()
         if not name or not role:
             continue
-        if name not in text:
+        if name not in text and not _dynamic_entry(files, name):
             missing.append({"name": name, "role": role, "leaves": entry.get("leaves")})
             continue
         rendered = set()

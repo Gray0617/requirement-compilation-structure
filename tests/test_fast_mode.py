@@ -250,6 +250,20 @@ class EntryAudit(unittest.TestCase):
             ["Answer by Helpful User"])
         self.assertEqual(advisory, [])
 
+    def test_a_label_composed_at_runtime_is_not_missing(self):
+        files = dict(self.files)
+        files["frontend/src/pages/QuestionPage.tsx"] = (
+            "<section role='region' aria-label={'Answer by ' + author} />")
+        missing, _ = _entry_audit(files, self.critical)
+        self.assertEqual(missing, [])
+
+    def test_a_template_literal_label_is_not_missing(self):
+        files = dict(self.files)
+        files["frontend/src/pages/QuestionPage.tsx"] = (
+            "<section role='region' aria-label={`Answer by ${author}`} />")
+        missing, _ = _entry_audit(files, self.critical)
+        self.assertEqual(missing, [])
+
     def test_a_rendered_entry_with_its_role_is_clean(self):
         files = dict(self.files)
         files["frontend/src/pages/Answer.tsx"] = (
