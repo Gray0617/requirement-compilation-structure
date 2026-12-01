@@ -21,8 +21,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
-    _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
-    _apply_edits, _edits_mode, _plan_application, _plan_skeleton, _compile_single,
+_critical_entries, _maybe_entry_repair, _orphan_findings,
+    _apply_edits, _edits_mode, _plan_skeleton, _compile_single,
     _branch_map, _entry_audit, _maybe_entry_audit, _gated_groups, _gated_findings,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
@@ -57,21 +57,6 @@ class SinglePassRetry(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
         self.assertEqual(report["status"], "GREEN")
         self.assertIn("frontend/src/pages/Home.tsx", files)
-
-
-class PlanFirst(unittest.TestCase):
-    def test_a_plan_is_returned_when_the_model_supplies_one(self):
-        model = Mock()
-        model.generate_json.return_value = {"plan": {"files": [{"path":
-            "frontend/src/App.tsx", "purpose": "router"}], "routes": []}}
-        with patch.dict(os.environ, {"ULTRA_FAST_PLAN": "1"}, clear=True):
-            plan = _plan_application(model, "id: ROOT\nchildren: []", Mock())
-        self.assertEqual(plan["files"][0]["path"], "frontend/src/App.tsx")
-
-    def test_a_response_without_files_is_not_a_plan(self):
-        model = Mock()
-        model.generate_json.return_value = {"plan": {"routes": []}}
-        self.assertIsNone(_plan_application(model, "id: ROOT", Mock()))
 
 
 class PlanSkeleton(unittest.TestCase):
@@ -300,48 +285,6 @@ class EntryAudit(unittest.TestCase):
         self.assertEqual(result["status"], "GREEN")
         self.assertEqual(result["missing"], ["Answer by Helpful User"])
         self.assertEqual(request.call_count, 1)
-
-
-class BranchChunking(unittest.TestCase):
-    class Tree:
-        def __init__(self, children, steps):
-            self.children = children
-            self.own_steps = {leaf: list(range(count)) for leaf, count in steps.items()}
-            self.requirements = {}
-            for parent, kids in children.items():
-                self.requirements.setdefault(parent, None)
-                for kid in kids:
-                    self.requirements.setdefault(kid, None)
-            for leaf in steps:
-                self.requirements.setdefault(leaf, None)
-
-    def test_siblings_of_one_branch_stay_in_one_group(self):
-        tree = self.Tree({"ROOT": ["A", "B"], "A": ["A1", "A2", "A3"],
-            "B": ["B1", "B2", "B3"]}, {leaf: 2 for leaf in
-            ["A1", "A2", "A3", "B1", "B2", "B3"]})
-        self.assertEqual(_branch_chunks(tree, 8, 4, 25),
-            [["A1", "A2", "A3"], ["B1", "B2", "B3"]])
-
-    def test_the_first_group_stays_at_the_scaffold_size(self):
-        tree = self.Tree({"ROOT": ["A"], "A": ["A1", "A2", "A3", "A4", "A5", "A6"]},
-            {leaf: 1 for leaf in ["A1", "A2", "A3", "A4", "A5", "A6"]})
-        groups = _branch_chunks(tree, 8, 4, 25)
-        self.assertEqual(len(groups[0]), 4)
-        self.assertEqual(len(groups[1]), 2)
-
-    def test_an_oversized_branch_is_split_along_its_own_children(self):
-        tree = self.Tree({"ROOT": ["A"], "A": ["A1", "A2"], "A1": ["L1", "L2", "L3"],
-            "A2": ["L4", "L5", "L6"]}, {leaf: 1 for leaf in
-            ["L1", "L2", "L3", "L4", "L5", "L6"]})
-        groups = _branch_chunks(tree, 4, 2, 25)
-        # The leftover "L3" group is folded into the sibling's group when both
-        # fit the budget, so a branch cut does not cost an extra request.
-        self.assertEqual(groups, [["L1", "L2"], ["L3", "L4", "L5", "L6"]])
-
-    def test_the_step_budget_still_splits_a_branch(self):
-        tree = self.Tree({"ROOT": ["A"], "A": ["A1", "A2"]},
-            {"A1": 20, "A2": 20})
-        self.assertEqual(_branch_chunks(tree, 8, 4, 25), [["A1"], ["A2"]])
 
 
 class StepDenseChunking(unittest.TestCase):

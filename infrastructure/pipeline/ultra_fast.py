@@ -890,82 +890,6 @@ def _default_chunk_size(depth):
     return 4 if depth >= 4 else 8
 
 
-def _branch_chunks(tree, size, scaffold, step_cap):
-    """Cut groups along requirement-tree branches instead of raw leaf order.
-
-    The flat cut walks leaves in document order, so one top-level flow can span
-    two groups: measured 2026-11-28, 12306's booking branch (search -> results
-    -> book -> pay) had its leaves split across groups and each half was
-    implemented shallowly. A branch cut keeps a top-level requirement's leaves
-    together and only splits a branch that exceeds the leaf or step budget,
-    recursively, so related requirements stay in the same request.
-    """
-    own_steps = getattr(tree, "own_steps", {}) or {}
-    children = getattr(tree, "children", {}) or {}
-    parents = {child for kids in children.values() for child in kids}
-    roots = [rid for rid in getattr(tree, "requirements", {}) if rid not in parents]
-    if not roots:
-        return []
-    leaves_of = {}
-
-    def collect(node):
-        if node in leaves_of:
-            return leaves_of[node]
-        kids = children.get(node, [])
-        result = [node] if not kids else [leaf for kid in kids for leaf in collect(kid)]
-        leaves_of[node] = result
-        return result
-
-    def steps(leaves):
-        return sum(len(own_steps.get(leaf, []) or []) for leaf in leaves)
-
-    groups = []
-
-    def limit():
-        return scaffold if (scaffold and not groups) else size
-
-    def pack(node):
-        leaves = collect(node)
-        if leaves and (len(leaves) <= limit() and steps(leaves) <= step_cap):
-            groups.append(list(leaves))
-            return
-        kids = children.get(node, [])
-        if not kids:
-            if leaves:
-                groups.append(list(leaves))
-            return
-        current = []
-        for kid in kids:
-            kid_leaves = collect(kid)
-            kid_steps = steps(kid_leaves)
-            if current and (len(current) + len(kid_leaves) > limit()
-                    or steps(current) + kid_steps > step_cap):
-                groups.append(current)
-                current = []
-            if not current and (len(kid_leaves) > limit() or kid_steps > step_cap):
-                pack(kid)
-                continue
-            current.extend(kid_leaves)
-        if current:
-            groups.append(current)
-
-    for root in roots:
-        for branch in children.get(root, []):
-            pack(branch)
-    # A branch that ends mid-budget leaves a small group behind; fold it into
-    # the next group when both still fit, so branch cuts do not cost extra calls.
-    merged = []
-    for group in [group for group in groups if group]:
-        first_limit = scaffold if scaffold else size
-        allowance = first_limit if len(merged) == 1 else size
-        if merged and (len(merged[-1]) + len(group) <= allowance
-                and steps(merged[-1]) + steps(group) <= step_cap):
-            merged[-1].extend(group)
-        else:
-            merged.append(group)
-    return merged
-
-
 def _chunks(tree, depth=3):
     """Group leaves by count and by how much behaviour each leaf carries.
 
@@ -990,8 +914,6 @@ def _chunks(tree, depth=3):
     except ValueError:
         scaffold = 4
     step_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_STEPS", "25") or 25))
-    if _flag("ULTRA_FAST_BRANCH_CHUNKS", "0"):
-        return _branch_chunks(tree, size, scaffold, step_cap)
     own_steps = getattr(tree, "own_steps", {}) or {}
     groups, current, steps = [], [], 0
     for leaf in tree.leaves:
@@ -1513,9 +1435,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     shared_state = _shared_state(requirements)
     gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     plan = None
-    if _flag("ULTRA_FAST_PLAN", "0"):
-        plan = _plan_application(model, requirements, console)
-    elif _flag("ULTRA_FAST_PLAN_SKELETON", "0"):
+    if _flag("ULTRA_FAST_PLAN_SKELETON", "0"):
         plan = _plan_skeleton(requirements)
         if plan:
             console.show("Ultra-fast | Plan skeleton",
@@ -1919,15 +1839,6 @@ component under frontend/src/components. Keep every feature, label and role
 from requirements_yaml.
 """
 
-PLAN_SUFFIX = """
-
-PLAN FIRST: Before any implementation part is generated, produce the application
-plan this run will follow. Return exactly {"plan": {"files": [{"path":
-"frontend/src/...", "purpose": "<short>"}], "routes": [{"path": "/...", "page":
-"<file>"}], "shared_entries": ["<accessible name>", ...]}}. Name every page and
-component you intend, one line per file, and do not implement anything yet.
-"""
-
 PLAN_RULE = """
 
 PLAN: plan lists the files, routes and shared entries this run follows. Use the
@@ -1960,23 +1871,6 @@ accessible name, keep it reachable from every page the requirement allows, and
 route it to the destination the requirement names. A shared entry that is
 missing, duplicated or routed wrongly breaks every scenario that crosses it.
 """
-
-
-def _plan_application(model, requirements, console):
-    """One planning call: the file/route map every later part follows."""
-    payload = _payload({"requirements_yaml": requirements, "file_contract": _contract()})
-    try:
-        response = model.generate_json(_instructions({}) + PLAN_SUFFIX, payload,
-            temperature=0.0, reasoning=_reasoning(model))
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-        console.show("Ultra-fast | Plan unavailable", str(error)[:500])
-        return None
-    plan = response.get("plan") if isinstance(response, dict) else None
-    if not isinstance(plan, dict) or not plan.get("files"):
-        return None
-    console.show("Ultra-fast | Plan files", ", ".join(str(entry.get("path"))
-        for entry in plan["files"][:20] if isinstance(entry, dict)))
-    return plan
 
 
 _PLAN_LABEL = re.compile(r"page:\s*([a-z][a-z0-9_]*)")
