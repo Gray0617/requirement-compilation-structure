@@ -803,11 +803,11 @@ def _payload(parts, full_context=False):
         order = ("file_contract", "seed_accounts", "required_placeholders",
             "existing_files", "existing_pages", "existing_controls",
             "implemented_files", "requirements_yaml", "role_contracts",
-            "critical_entries", "plan", "missing_seed_accounts", "known_issues",
+            "plan", "missing_seed_accounts", "known_issues",
             "correction")
     else:
         order = ("file_contract", "seed_accounts", "required_placeholders",
-            "implemented_files", "requirements_yaml", "role_contracts", "critical_entries",
+            "implemented_files", "requirements_yaml", "role_contracts",
             "plan", "existing_files", "existing_pages", "existing_controls",
             "missing_seed_accounts", "known_issues", "correction")
     ranked = {key: parts[key] for key in order if key in parts}
@@ -1250,17 +1250,13 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     return _build(output)
 
 
-def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts,
-        critical=None):
+def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts):
     """Try one file-map response; return (report, files) or (None, current_files)."""
     payload = {"requirements_yaml": requirements, "file_contract": _contract(),
         "seed_accounts": accounts, "role_contracts": contracts}
-    if critical:
-        payload["critical_entries"] = critical
     payload = _payload(payload)
     try:
-        files = _request_part(model, _instructions(contracts, _shared_state(requirements))
-            + (CRITICAL_ENTRIES_RULE if critical else ""),
+        files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
             payload, require_app=True)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Single pass unavailable; switching to continuation groups",
@@ -1283,13 +1279,11 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
         retry_payload = _payload({"requirements_yaml": requirements,
             "file_contract": _contract(), "seed_accounts": accounts,
             "role_contracts": contracts, "existing_files": all_files,
-            "critical_entries": critical,
             "correction": {"error": "The single-response application did not build. "
                 "Return a modular file map instead of one monolithic file."}})
         try:
             retried = _request_part(model,
-                _instructions(contracts, _shared_state(requirements)) + SINGLE_RETRY
-                + (CRITICAL_ENTRIES_RULE if critical else ""),
+                _instructions(contracts, _shared_state(requirements)) + SINGLE_RETRY,
                 retry_payload, require_app=True)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             console.show("Ultra-fast | Modular retry unavailable", str(error)[:600])
@@ -1430,7 +1424,7 @@ def _failure_budget():
 
 
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
-        accounts, done=None, critical=None):
+        accounts, done=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
     gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
@@ -1493,8 +1487,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": part_contracts}
-        if critical:
-            payload["critical_entries"] = critical
         if gated:
             payload["gated_entries"] = gated
         if plan:
@@ -1522,7 +1514,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         edits_mode = _edits_mode()
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total)
-            + (CRITICAL_ENTRIES_RULE if critical else "")
             + (GATED_RULE if gated else "")
             + (PLAN_RULE if plan else "")
             + (EDITS_STRICT_RULE if all_files and edits_mode == "strict" else
@@ -1861,18 +1852,6 @@ trigger that does not reveal its targets hides every feature behind it.
 """
 
 
-CRITICAL_ENTRIES_RULE = """
-
-CRITICAL ENTRIES: critical_entries lists the shared entry controls — the
-navigation landmarks, links, search boxes, tabs and named regions that the most
-scenarios cross — with the declared role and the number of requirement leaves
-that name it. Render each one exactly once per page with the declared role and
-accessible name, keep it reachable from every page the requirement allows, and
-route it to the destination the requirement names. A shared entry that is
-missing, duplicated or routed wrongly breaks every scenario that crosses it.
-"""
-
-
 _PLAN_LABEL = re.compile(r"page:\s*([a-z][a-z0-9_]*)")
 
 
@@ -2156,8 +2135,6 @@ def refine_application(model, requirements, output, arc_dir, console):
     existing = _source_files(output)
     before = _static_findings(existing)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
-    critical = _critical_entries(requirements) \
-        if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
     gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
@@ -2167,14 +2144,13 @@ def refine_application(model, requirements, output, arc_dir, console):
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
         "role_contracts": contracts,
-        "critical_entries": critical, "gated_entries": gated})
+        "gated_entries": gated})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
     os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
         max(int(previous_timeout or 0), 600))
     try:
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements))
-            + (CRITICAL_ENTRIES_RULE if critical else "")
             + (GATED_RULE if gated else "")
             + (EDITS_RULE if _flag("ULTRA_FAST_EDITS", "0") else ""),
             payload, require_app=False)
@@ -2426,12 +2402,11 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
     model = TextModel()
     accounts = _seed_accounts(requirements)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
-    critical = _critical_entries(requirements, tree=tree)         if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
     single_char_limit = int(os.getenv("ULTRA_FAST_SINGLE_CHARS", "60000"))
     files = {}
     if len(requirements) <= single_char_limit:
         report, files = _compile_single(model, requirements, output, arc_dir, console,
-            accounts, contracts, critical)
+            accounts, contracts)
         if report is not None:
             report = _maybe_refine(model, requirements, output, arc_dir, console, report,
                 len(tree.leaves))
@@ -2449,7 +2424,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
             f"{len(existing)} existing files preserved.")
         files = existing
     report = _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console,
-        files, accounts, done, critical)
+        files, accounts, done)
     report = _maybe_refine(model, requirements, output, arc_dir, console, report,
         len(tree.leaves))
     return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)
