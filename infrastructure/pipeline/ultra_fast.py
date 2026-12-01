@@ -1511,6 +1511,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         accounts, done=None, critical=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
+    gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     plan = None
     if _flag("ULTRA_FAST_PLAN", "0"):
         plan = _plan_application(model, requirements, console)
@@ -1574,6 +1575,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             "seed_accounts": accounts, "role_contracts": part_contracts}
         if critical:
             payload["critical_entries"] = critical
+        if gated:
+            payload["gated_entries"] = gated
         if plan:
             payload["plan"] = plan
         full_context = _flag("ULTRA_FAST_FULL_CONTEXT", "0")
@@ -1600,6 +1603,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total)
             + (CRITICAL_ENTRIES_RULE if critical else "")
+            + (GATED_RULE if gated else "")
             + (PLAN_RULE if plan else "")
             + (EDITS_STRICT_RULE if all_files and edits_mode == "strict" else
                 EDITS_RULE if all_files and edits_mode == "permissive" else ""))
@@ -1934,6 +1938,18 @@ plan and stay reachable.
 """
 
 
+GATED_RULE = """
+
+GATED GROUPS: gated_groups lists entry controls whose activation (hover,
+keyboard focus or click, as the requirement says) reveals other named controls
+- dropdowns, menus and collapsible sections. Render the trigger with its
+declared role and exact accessible name, and reveal exactly the listed targets
+with their declared roles and names inside the container the requirement names.
+Keep the reveal working from the keyboard when the requirement asks for it: a
+trigger that does not reveal its targets hides every feature behind it.
+"""
+
+
 CRITICAL_ENTRIES_RULE = """
 
 CRITICAL ENTRIES: critical_entries lists the shared entry controls — the
@@ -1993,6 +2009,76 @@ def _plan_skeleton(requirements, limit=40):
             "page": path})
     entries = [entry["name"] for entry in _critical_entries(requirements)]
     return {"files": files, "routes": routes, "shared_entries": entries}
+
+
+_GATED_VERB = re.compile(
+    r"\b(?:reveal|display|show|open|offer|contain|provide|expand|collapse|expose)\w*\b",
+    re.I)
+_TRIGGER_ROLES = {"link", "button", "menuitem", "tab", "combobox", "searchbox"}
+_TARGET_ROLES = {"link", "button", "menuitem", "tab", "tablist", "region",
+    "navigation"}
+
+
+def _gated_groups(requirements, limit=12):
+    """Trigger controls whose activation reveals other named controls.
+
+    A dropdown, menu or collapsible section hides several destinations behind
+    one trigger; when the trigger or its panel is wrong, every feature behind
+    it is unreachable - measured 2026-11-29 on 12306, the personal-center menu
+    was named in every scenario but its child links never rendered together.
+    The requirement states the relationship explicitly ("Hovering
+    \"CLOTHES\"(role=link) reveals \"Men\"(role=link) and \"Women\"(role=link)"),
+    so the group is derivable by rule.
+    """
+    groups, seen = [], set()
+    for sentence in re.split(r"(?<=[.;])\s*", requirements or ""):
+        declared = [(" ".join(m.group(1).split()), m.group(2).lower(),
+            m.start(), m.end()) for m in _ROLE_DECL.finditer(sentence)]
+        if len(declared) < 2:
+            continue
+        for verb in _GATED_VERB.finditer(sentence):
+            triggers = [item for item in declared
+                if item[3] <= verb.start() and item[1] in _TRIGGER_ROLES]
+            if not triggers:
+                continue
+            trigger = triggers[-1]
+            targets = [item for item in declared
+                if item[2] >= verb.end() and item[1] in _TARGET_ROLES
+                and not any(char in item[0] for char in "<>{}")]
+            if not targets:
+                continue
+            key = (trigger[0], tuple(item[0] for item in targets))
+            if key in seen:
+                continue
+            seen.add(key)
+            groups.append({"trigger": {"name": trigger[0], "role": trigger[1]},
+                "targets": [{"name": item[0], "role": item[1]} for item in targets]})
+    return groups[:limit]
+
+
+def _gated_findings(files, groups):
+    """(missing, advisory) for trigger/revealed controls of gated groups."""
+    text = "\n".join(files.values())
+    missing, advisory = [], []
+
+    def check(item, kind, group):
+        name = item["name"]
+        base = {"name": name, "role": item["role"], "kind": kind,
+            "trigger": group["trigger"]["name"]}
+        if name not in text and not _dynamic_entry(files, name):
+            missing.append(base)
+            return
+        rendered = set()
+        for body in files.values():
+            rendered |= _render_roles(body, name)
+        if item["role"] not in rendered:
+            advisory.append({**base, "rendered": sorted(rendered)})
+
+    for group in groups:
+        check(group["trigger"], "trigger", group)
+        for target in group["targets"]:
+            check(target, "target", group)
+    return missing, advisory
 
 
 def _critical_entries(requirements, limit=12, minimum=3, tree=None):
@@ -2178,6 +2264,7 @@ def refine_application(model, requirements, output, arc_dir, console):
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     critical = _critical_entries(requirements) \
         if _flag("ULTRA_FAST_CRITICAL_ENTRIES", "0") else []
+    gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
@@ -2186,7 +2273,7 @@ def refine_application(model, requirements, output, arc_dir, console):
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
         "role_contracts": contracts,
-        "critical_entries": critical})
+        "critical_entries": critical, "gated_entries": gated})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
     os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
         max(int(previous_timeout or 0), 600))
@@ -2194,6 +2281,7 @@ def refine_application(model, requirements, output, arc_dir, console):
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements))
             + (CRITICAL_ENTRIES_RULE if critical else "")
+            + (GATED_RULE if gated else "")
             + (EDITS_RULE if _flag("ULTRA_FAST_EDITS", "0") else ""),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -2490,6 +2578,16 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
     audit = _maybe_entry_audit(model, requirements, output, arc_dir, console)
     if audit is not None:
         report["entry_audit"] = audit
+        save_json(arc_dir / "ultra_fast.json", report)
+    if _flag("ULTRA_FAST_GATED_AUDIT", "0"):
+        groups = _gated_groups(requirements)
+        missing, advisory = _gated_findings(_source_files(output), groups)
+        report["gated_findings"] = {"groups": len(groups), "missing": missing[:12],
+            "advisory": advisory[:12]}
+        if groups:
+            console.show("Ultra-fast | Gated entries",
+                f"{len(groups)} groups, {len(missing)} missing, "
+                f"{len(advisory)} advisory")
         save_json(arc_dir / "ultra_fast.json", report)
     return report
 

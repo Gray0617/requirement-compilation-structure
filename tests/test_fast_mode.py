@@ -23,7 +23,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _branch_chunks, _critical_entries, _maybe_entry_repair, _orphan_findings,
     _apply_edits, _edits_mode, _plan_application, _plan_skeleton, _compile_single,
-    _branch_map, _entry_audit, _maybe_entry_audit,
+    _branch_map, _entry_audit, _maybe_entry_audit, _gated_groups, _gated_findings,
     _scaffold_guard, _scoped_files,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
@@ -760,6 +760,34 @@ class ModelTimeout(unittest.TestCase):
             model = TextModel()
             self.assertGreater(model.attempts, 1)
             self.assertEqual(model.client.max_retries, 2)
+
+
+class GatedGroups(unittest.TestCase):
+    requirements = ('Hovering or keyboard-focusing and activating "CLOTHES"(role=link) '
+        'reveals "Men"(role=link) and "Women"(role=link).\n'
+        'Registration displays "Nationality"(role=combobox) and "Name"(role=textbox).')
+
+    def test_a_reveal_sentence_names_its_trigger_and_targets(self):
+        groups = _gated_groups(self.requirements)
+        self.assertEqual(groups[0]["trigger"],
+            {"name": "CLOTHES", "role": "link"})
+        self.assertEqual([target["name"] for target in groups[0]["targets"]],
+            ["Men", "Women"])
+
+    def test_form_fields_are_not_gated_targets(self):
+        groups = _gated_groups('Registration displays "Nationality"(role=combobox) '
+            'and "Name"(role=textbox).')
+        self.assertEqual(groups, [])
+
+    def test_findings_report_a_target_that_never_appears(self):
+        from infrastructure.pipeline.ultra_fast import _gated_findings
+        files = {"frontend/src/App.tsx": "<a>CLOTHES</a><a>Men</a>"}
+        groups = [{"trigger": {"name": "CLOTHES", "role": "link"},
+            "targets": [{"name": "Men", "role": "link"},
+                {"name": "Women", "role": "link"}]}]
+        missing, advisory = _gated_findings(files, groups)
+        self.assertEqual([item["name"] for item in missing], ["Women"])
+        self.assertEqual(advisory, [])
 
 
 class BranchFiles(unittest.TestCase):
