@@ -826,6 +826,22 @@ def _default_chunk_size(depth):
     return 4 if depth >= 4 else 8
 
 
+def _clause_weights(tree):
+    """Given/When/Then clause count per leaf, stable across step serializations."""
+    own = getattr(tree, "own_steps", {}) or {}
+    steps = getattr(tree, "steps", {}) or {}
+    weights = {}
+    for leaf in getattr(tree, "leaves", []) or []:
+        total = 0
+        for step_id in own.get(leaf, []) or []:
+            record = steps.get(step_id) or {}
+            clauses = sum(1 for key in ("Given", "When", "Then")
+                if str(record.get(key, "")).strip())
+            total += max(1, clauses)
+        weights[leaf] = total
+    return weights
+
+
 def _leaf_density(tree):
     """Given/When/Then clauses per leaf: a format-independent behaviour weight.
 
@@ -873,16 +889,21 @@ def _chunks(tree, depth=3):
     except ValueError:
         scaffold = 4
     step_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_STEPS", "25") or 25))
-    if _leaf_density(tree) >= 8:
-        # Dense packs (Sheet: 12.5 clauses per leaf) implement shallowly when a
-        # group carries more than two leaves.
-        size = min(size, 2)
-        scaffold = min(scaffold, 2)
     own_steps = getattr(tree, "own_steps", {}) or {}
+    # Dense packs keep the behavioural budget in clauses: their old keyword
+    # serialization counted every clause as a step, while the merged format
+    # counts one record per scenario. Measured 2026-12-02, the change silently
+    # moved Sheet from 2-leaf to 4-leaf groups (1/24 features) and GitHub from
+    # 2-3 to 4 (5 timeouts, 4 splits). SO, PS and 12306 stay on record counts.
+    if _leaf_density(tree) >= 6:
+        weights = _clause_weights(tree)
+    else:
+        weights = {leaf: len(own_steps.get(leaf, []) or [])
+            for leaf in getattr(tree, "leaves", [])}
     groups, current, steps = [], [], 0
     for leaf in tree.leaves:
         limit = scaffold if (scaffold and not groups) else size
-        leaf_steps = len(own_steps.get(leaf, []) or [])
+        leaf_steps = weights.get(leaf, 0)
         if current and (len(current) >= limit or steps + leaf_steps > step_cap):
             groups.append(current)
             current, steps = [], 0
