@@ -842,29 +842,6 @@ def _clause_weights(tree):
     return weights
 
 
-def _leaf_density(tree):
-    """Given/When/Then clauses per leaf: a format-independent behaviour weight.
-
-    Requirement packs serialize scenarios either as three keyword steps or as
-    one step with Given/When/Then keys. Counting step records made the new
-    Sheet pack look three times sparser than the old one (4.2 vs 12.5 per leaf),
-    so four leaves were grouped where two used to be and the model implemented
-    1 of 24 features (measured 2026-12-02). Counting clauses is stable across
-    both serializations.
-    """
-    own = getattr(tree, "own_steps", {}) or {}
-    steps = getattr(tree, "steps", {}) or {}
-    leaves = getattr(tree, "leaves", []) or []
-    total = 0
-    for leaf in leaves:
-        for step_id in own.get(leaf, []) or []:
-            record = steps.get(step_id) or {}
-            clauses = sum(1 for key in ("Given", "When", "Then")
-                if str(record.get(key, "")).strip())
-            total += max(1, clauses)
-    return total / max(1, len(leaves))
-
-
 def _chunks(tree, depth=3):
     """Group leaves by count and by how much behaviour each leaf carries.
 
@@ -888,23 +865,21 @@ def _chunks(tree, depth=3):
             "4") or 4))
     except ValueError:
         scaffold = 4
-    step_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_STEPS", "25") or 25))
-    own_steps = getattr(tree, "own_steps", {}) or {}
-    # Dense packs keep the behavioural budget in clauses: their old keyword
-    # serialization counted every clause as a step, while the merged format
-    # counts one record per scenario. Measured 2026-12-02, the change silently
-    # moved Sheet from 2-leaf to 4-leaf groups (1/24 features) and GitHub from
-    # 2-3 to 4 (5 timeouts, 4 splits). SO, PS and 12306 stay on record counts.
-    if _leaf_density(tree) >= 6:
-        weights = _clause_weights(tree)
-    else:
-        weights = {leaf: len(own_steps.get(leaf, []) or [])
-            for leaf in getattr(tree, "leaves", [])}
+    try:
+        clause_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_CLAUSES", "25") or 25))
+    except ValueError:
+        clause_cap = 25
+    # The budget is behavioural: how many Given/When/Then assertions a request
+    # carries. Counting step records was format-sensitive - the platform's
+    # merged serialization made Sheet look 3x sparser (1/24 features, 6/100) and
+    # GitHub 1.5x sparser (5 timeouts, 4 splits). Clauses are stable across
+    # both serializations, so one cap works for every pack.
+    weights = _clause_weights(tree)
     groups, current, steps = [], [], 0
     for leaf in tree.leaves:
         limit = scaffold if (scaffold and not groups) else size
         leaf_steps = weights.get(leaf, 0)
-        if current and (len(current) >= limit or steps + leaf_steps > step_cap):
+        if current and (len(current) >= limit or steps + leaf_steps > clause_cap):
             groups.append(current)
             current, steps = [], 0
         current.append(leaf)

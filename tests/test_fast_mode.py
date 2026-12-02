@@ -15,7 +15,7 @@ from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
-    _chunk_report, _chunks, _leaf_density, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _chunk_report, _chunks, _clause_weights, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
@@ -171,25 +171,31 @@ class DensePacks(unittest.TestCase):
                     own[leaf].append(sid)
         return self.Tree([f"L{index}" for index in range(leaves)], own, steps)
 
-    def test_density_is_the_same_for_both_serializations(self):
-        combined = _leaf_density(self.tree(4, 3, combined=True))
-        keyword = _leaf_density(self.tree(4, 3, combined=False))
-        self.assertEqual(combined, 3.0)
-        self.assertEqual(keyword, 3.0)
+    def test_clause_weights_are_the_same_for_both_serializations(self):
+        combined = _clause_weights(self.tree(4, 3, combined=True))
+        keyword = _clause_weights(self.tree(4, 3, combined=False))
+        self.assertEqual(set(combined.values()), {3})
+        self.assertEqual(set(keyword.values()), {3})
 
-    def test_a_dense_pack_is_grouped_two_leaves_at_a_time(self):
+    def test_a_dense_pack_keeps_two_leaves_per_group(self):
         tree = self.tree(10, 9, combined=True)
         with patch.dict(os.environ, {}, clear=True):
             groups = _chunks(tree, depth=3)
         self.assertTrue(all(len(group) <= 2 for group in groups))
         self.assertEqual(sum(len(group) for group in groups), 10)
 
-    def test_a_normal_pack_keeps_eight_leaf_groups(self):
+    def test_a_light_pack_keeps_eight_leaf_groups(self):
         tree = self.tree(16, 3, combined=True)
         with patch.dict(os.environ, {}, clear=True):
             groups = _chunks(tree, depth=3)
         self.assertEqual(len(groups[0]), 4)
         self.assertEqual(len(groups[1]), 8)
+
+    def test_the_budget_can_be_lowered_by_environment(self):
+        tree = self.tree(16, 3, combined=True)
+        with patch.dict(os.environ, {"ULTRA_FAST_CHUNK_CLAUSES": "10"}, clear=True):
+            groups = _chunks(tree, depth=3)
+        self.assertLess(len(groups[1]), 8)
 
 
 class StepDenseChunking(unittest.TestCase):
