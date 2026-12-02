@@ -15,7 +15,7 @@ from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
-    _chunk_report, _chunks, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _chunk_report, _chunks, _leaf_density, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
@@ -144,6 +144,52 @@ class CriticalEntries(unittest.TestCase):
     def test_a_name_below_the_threshold_is_skipped(self):
         names = [entry["name"] for entry in _critical_entries(self.pack, minimum=4)]
         self.assertEqual(names, [])
+
+
+class DensePacks(unittest.TestCase):
+    class Tree:
+        def __init__(self, leaves, own_steps, steps):
+            self.leaves = leaves
+            self.own_steps = own_steps
+            self.steps = steps
+
+    def tree(self, leaves, clauses, combined):
+        own, steps = {}, {}
+        for index in range(leaves):
+            leaf = f"L{index}"
+            own[leaf] = []
+            if combined:
+                for part in range(max(1, clauses // 3)):
+                    sid = f"{leaf}-S{part}"
+                    steps[sid] = {"Given": "g", "When": "w", "Then": "t"}
+                    own[leaf].append(sid)
+            else:
+                for part in range(clauses):
+                    keyword = ("Given", "When", "Then")[part % 3]
+                    sid = f"{leaf}-{part}"
+                    steps[sid] = {keyword: "x"}
+                    own[leaf].append(sid)
+        return self.Tree([f"L{index}" for index in range(leaves)], own, steps)
+
+    def test_density_is_the_same_for_both_serializations(self):
+        combined = _leaf_density(self.tree(4, 3, combined=True))
+        keyword = _leaf_density(self.tree(4, 3, combined=False))
+        self.assertEqual(combined, 3.0)
+        self.assertEqual(keyword, 3.0)
+
+    def test_a_dense_pack_is_grouped_two_leaves_at_a_time(self):
+        tree = self.tree(10, 9, combined=True)
+        with patch.dict(os.environ, {}, clear=True):
+            groups = _chunks(tree, depth=3)
+        self.assertTrue(all(len(group) <= 2 for group in groups))
+        self.assertEqual(sum(len(group) for group in groups), 10)
+
+    def test_a_normal_pack_keeps_eight_leaf_groups(self):
+        tree = self.tree(16, 3, combined=True)
+        with patch.dict(os.environ, {}, clear=True):
+            groups = _chunks(tree, depth=3)
+        self.assertEqual(len(groups[0]), 4)
+        self.assertEqual(len(groups[1]), 8)
 
 
 class StepDenseChunking(unittest.TestCase):

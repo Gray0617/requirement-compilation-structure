@@ -826,6 +826,29 @@ def _default_chunk_size(depth):
     return 4 if depth >= 4 else 8
 
 
+def _leaf_density(tree):
+    """Given/When/Then clauses per leaf: a format-independent behaviour weight.
+
+    Requirement packs serialize scenarios either as three keyword steps or as
+    one step with Given/When/Then keys. Counting step records made the new
+    Sheet pack look three times sparser than the old one (4.2 vs 12.5 per leaf),
+    so four leaves were grouped where two used to be and the model implemented
+    1 of 24 features (measured 2026-12-02). Counting clauses is stable across
+    both serializations.
+    """
+    own = getattr(tree, "own_steps", {}) or {}
+    steps = getattr(tree, "steps", {}) or {}
+    leaves = getattr(tree, "leaves", []) or []
+    total = 0
+    for leaf in leaves:
+        for step_id in own.get(leaf, []) or []:
+            record = steps.get(step_id) or {}
+            clauses = sum(1 for key in ("Given", "When", "Then")
+                if str(record.get(key, "")).strip())
+            total += max(1, clauses)
+    return total / max(1, len(leaves))
+
+
 def _chunks(tree, depth=3):
     """Group leaves by count and by how much behaviour each leaf carries.
 
@@ -850,6 +873,11 @@ def _chunks(tree, depth=3):
     except ValueError:
         scaffold = 4
     step_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_STEPS", "25") or 25))
+    if _leaf_density(tree) >= 8:
+        # Dense packs (Sheet: 12.5 clauses per leaf) implement shallowly when a
+        # group carries more than two leaves.
+        size = min(size, 2)
+        scaffold = min(scaffold, 2)
     own_steps = getattr(tree, "own_steps", {}) or {}
     groups, current, steps = [], [], 0
     for leaf in tree.leaves:
