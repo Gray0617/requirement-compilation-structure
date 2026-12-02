@@ -15,7 +15,7 @@ from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
-    _chunk_report, _chunks, _clause_weights, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _chunk_report, _chunks, _clause_weights, _median_latency, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
@@ -144,6 +144,13 @@ class CriticalEntries(unittest.TestCase):
     def test_a_name_below_the_threshold_is_skipped(self):
         names = [entry["name"] for entry in _critical_entries(self.pack, minimum=4)]
         self.assertEqual(names, [])
+
+
+class LatencyBudget(unittest.TestCase):
+    def test_median_uses_only_the_last_five_parts(self):
+        self.assertEqual(_median_latency([]), 0.0)
+        self.assertEqual(_median_latency([10, 20, 30]), 20)
+        self.assertEqual(_median_latency([1, 2, 3, 4, 5, 100]), 4)
 
 
 class DensePacks(unittest.TestCase):

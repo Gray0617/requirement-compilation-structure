@@ -1330,6 +1330,14 @@ def _failure_budget():
         return 3
 
 
+def _median_latency(latencies):
+    """Median of the last few successful part latencies, in seconds."""
+    recent = sorted(latencies[-5:])
+    if not recent:
+        return 0.0
+    return recent[len(recent) // 2]
+
+
 def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, console, existing,
         accounts, done=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
@@ -1362,6 +1370,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     aborted = False
     skipped = []
     timed_out_groups = set()
+    group_attempts = {}
+    latencies = []
+    merges = 0
     known_issues = []
     # Stability telemetry: the same demands can produce very different builds
     # (upstream sampling is not reproducible), so record what the pipeline
@@ -1382,6 +1393,20 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 "Stopping chunk generation and keeping the partial application "
                 f"({len(skipped)} requirement groups were not generated).")
             break
+        # If the remaining groups cannot finish before the deadline at the
+        # latency seen so far, merge the next two groups instead of skipping
+        # them later: coverage over depth (measured 2026-12-02, Sheet reached
+        # the 4200 s budget with six groups unwritten).
+        if len(queue) >= 2:
+            projected = len(queue) * _median_latency(latencies) * 1.15
+            if latencies and time.monotonic() + projected > deadline:
+                queue[0] = queue[0] + queue[1]
+                queue.pop(1)
+                merges += 1
+                stability["merges"] = merges
+                console.show("Ultra-fast | Groups merged to fit the time budget",
+                    f"{len(queue)} groups left, median latency "
+                    f"{_median_latency(latencies):.0f}s")
         leaf_ids = queue.pop(0)
         part += 1
         attempts += 1
@@ -1420,9 +1445,22 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
             ", ".join(leaf_ids))
+        group_key = tuple(sorted(leaf_ids))
+        group_attempts[group_key] = group_attempts.get(group_key, 0) + 1
+        if group_attempts[group_key] > 3 and len(leaf_ids) <= 1:
+            console.show(f"Ultra-fast | Part {part}/{total} skipped",
+                "A single-leaf group failed three times; keeping the application.")
+            failed.append(leaf_ids)
+            failures += 1
+            if failures >= max_failures:
+                aborted = True
+                break
+            continue
+        started_call = time.monotonic()
         try:
             files = _request_part(model, prompt, payload, require_app=not all_files,
                 reasoning=part_reasoning)
+            latencies.append(max(1.0, time.monotonic() - started_call))
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             smaller = _split_group(leaf_ids)
             action = _timeout_action(leaf_ids, error, timed_out_groups)
