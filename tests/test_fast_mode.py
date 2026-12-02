@@ -15,7 +15,7 @@ from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
-    _chunk_report, _chunks, _clause_weights, _median_latency, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _chunk_report, _chunks, _clause_weights, _median_latency, _merge_allowed, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
@@ -151,6 +151,12 @@ class LatencyBudget(unittest.TestCase):
         self.assertEqual(_median_latency([]), 0.0)
         self.assertEqual(_median_latency([10, 20, 30]), 20)
         self.assertEqual(_median_latency([1, 2, 3, 4, 5, 100]), 4)
+
+    def test_merging_is_disabled_when_calls_are_near_the_timeout(self):
+        with patch.dict(os.environ, {"FAST_MODEL_TIMEOUT_SECONDS": "420"}, clear=True):
+            self.assertTrue(_merge_allowed([150, 200]))
+            self.assertFalse(_merge_allowed([380, 400]))
+            self.assertFalse(_merge_allowed([]))
 
 
 class DensePacks(unittest.TestCase):

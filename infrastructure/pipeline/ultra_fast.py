@@ -1330,6 +1330,19 @@ def _failure_budget():
         return 3
 
 
+def _merge_allowed(latencies):
+    """Merging only helps while a call still fits the timeout with headroom.
+
+    Measured 2026-12-03: with a 391 s median (timeout 420 s) every merged
+    six-leaf group timed out too, so merging at that latency only wasted calls.
+    """
+    try:
+        timeout = float(os.getenv("FAST_MODEL_TIMEOUT_SECONDS") or 420)
+    except ValueError:
+        timeout = 420.0
+    return bool(latencies) and _median_latency(latencies) < 0.7 * timeout
+
+
 def _median_latency(latencies):
     """Median of the last few successful part latencies, in seconds."""
     recent = sorted(latencies[-5:])
@@ -1399,7 +1412,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         # the 4200 s budget with six groups unwritten).
         if len(queue) >= 2:
             projected = len(queue) * _median_latency(latencies) * 1.15
-            if latencies and time.monotonic() + projected > deadline:
+            if _merge_allowed(latencies) and time.monotonic() + projected > deadline:
                 queue[0] = queue[0] + queue[1]
                 queue.pop(1)
                 merges += 1
