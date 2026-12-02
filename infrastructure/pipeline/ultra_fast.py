@@ -1310,7 +1310,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         accounts, done=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
-    gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     plan = None
     if _flag("ULTRA_FAST_PLAN_SKELETON", "1"):
         plan = _plan_skeleton(requirements)
@@ -1369,8 +1368,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": part_contracts}
-        if gated:
-            payload["gated_entries"] = gated
         if plan:
             payload["plan"] = plan
         full_context = _flag("ULTRA_FAST_FULL_CONTEXT", "0")
@@ -1395,7 +1392,6 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             payload = _payload(payload, full_context=full_context)
         prompt = (_instructions(part_contracts, shared_state)
             + PHASED_SUFFIX.format(part=part, total=total)
-            + (GATED_RULE if gated else "")
             + (PLAN_RULE if plan else ""))
         part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
@@ -1713,18 +1709,6 @@ plan and stay reachable.
 """
 
 
-GATED_RULE = """
-
-GATED GROUPS: gated_groups lists entry controls whose activation (hover,
-keyboard focus or click, as the requirement says) reveals other named controls
-- dropdowns, menus and collapsible sections. Render the trigger with its
-declared role and exact accessible name, and reveal exactly the listed targets
-with their declared roles and names inside the container the requirement names.
-Keep the reveal working from the keyboard when the requirement asks for it: a
-trigger that does not reveal its targets hides every feature behind it.
-"""
-
-
 _PLAN_LABEL = re.compile(r"page:\s*([a-z][a-z0-9_]*)")
 
 
@@ -2008,7 +1992,6 @@ def refine_application(model, requirements, output, arc_dir, console):
     existing = _source_files(output)
     before = _static_findings(existing)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
-    gated = _gated_groups(requirements) if _flag("ULTRA_FAST_GATED", "0") else []
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
@@ -2016,15 +1999,13 @@ def refine_application(model, requirements, output, arc_dir, console):
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "seed_accounts": _seed_accounts(requirements),
-        "role_contracts": contracts,
-        "gated_entries": gated})
+        "role_contracts": contracts})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
     os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
         max(int(previous_timeout or 0), 600))
     try:
         files = _request_part(model,
-            _refine_prompt(contracts, _shared_state(requirements))
-            + (GATED_RULE if gated else ""),
+            _refine_prompt(contracts, _shared_state(requirements)),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
@@ -2172,16 +2153,6 @@ def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_co
     result = refine_application(model, requirements, output, arc_dir, console)
     report["refine"] = result
     save_json(arc_dir / "ultra_fast.json", report)
-    if _flag("ULTRA_FAST_GATED_AUDIT", "0"):
-        groups = _gated_groups(requirements)
-        missing, advisory = _gated_findings(_source_files(output), groups)
-        report["gated_findings"] = {"groups": len(groups), "missing": missing[:12],
-            "advisory": advisory[:12]}
-        if groups:
-            console.show("Ultra-fast | Gated entries",
-                f"{len(groups)} groups, {len(missing)} missing, "
-                f"{len(advisory)} advisory")
-        save_json(arc_dir / "ultra_fast.json", report)
     return report
 
 
