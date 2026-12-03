@@ -1322,6 +1322,33 @@ def _chunk_budget():
         number("ULTRA_FAST_TIME_BUDGET_SECONDS", 4200))
 
 
+def _time_cap():
+    """Hard ceiling for the adaptive extension of the chunk deadline."""
+    try:
+        return max(1, int(os.getenv("ULTRA_FAST_TIME_CAP_SECONDS", "6600") or 6600))
+    except ValueError:
+        return 6600
+
+
+def _extended_deadline(deadline, started, now, remaining, latencies, cap=None):
+    """Extend the deadline to fit the parts still queued, within a safe cap.
+
+    A fixed budget assumes every pack finishes its plan in the time healthy
+    calls need. Measured 2026-12-03 (Sheet, 16 groups): the median call took
+    268 s, so even zero timeouts needed 4288 s and six groups were skipped at
+    the 4200 s deadline. Extending only while calls are still completing keeps
+    a stalled provider from burning the whole cap, and leaves fast packs on the
+    original budget because their projection already fits.
+    """
+    if not latencies or not _merge_allowed(latencies):
+        return deadline
+    needed = remaining * _median_latency(latencies) * 1.25 + 120
+    if now + needed <= deadline:
+        return deadline
+    ceiling = max(deadline, started + (cap if cap is not None else _time_cap()))
+    return min(max(deadline, now + needed), ceiling)
+
+
 def _failure_budget():
     """Consecutive upstream failures before generation stops and keeps the app."""
     try:
@@ -1370,7 +1397,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     initial_total = len(queue)
     max_attempts, time_budget = _chunk_budget()
     max_failures = _failure_budget()
-    deadline = time.monotonic() + time_budget
+    started = time.monotonic()
+    deadline = started + time_budget
     all_files = dict(existing)
     generic = _tokens(yaml.safe_dump({"name": root.get("name", ""),
         "description": root.get("description", {}),
@@ -1406,6 +1434,11 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 "Stopping chunk generation and keeping the partial application "
                 f"({len(skipped)} requirement groups were not generated).")
             break
+        # A slow but working provider should finish the plan rather than drop
+        # groups; a stalled one must still stop at the cap. Extend first, then
+        # merge only if even the extended deadline cannot fit the queue.
+        deadline = _extended_deadline(deadline, started, time.monotonic(),
+            len(queue), latencies)
         # If the remaining groups cannot finish before the deadline at the
         # latency seen so far, merge the next two groups instead of skipping
         # them later: coverage over depth (measured 2026-12-02, Sheet reached

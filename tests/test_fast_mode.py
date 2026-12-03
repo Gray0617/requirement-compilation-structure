@@ -15,7 +15,7 @@ from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
-    _chunk_report, _chunks, _clause_weights, _median_latency, _merge_allowed, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _chunk_report, _chunks, _clause_weights, _median_latency, _merge_allowed, _extended_deadline, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
@@ -157,6 +157,20 @@ class LatencyBudget(unittest.TestCase):
             self.assertTrue(_merge_allowed([150, 200]))
             self.assertFalse(_merge_allowed([380, 400]))
             self.assertFalse(_merge_allowed([]))
+
+    def test_deadline_extends_only_while_parts_still_finish(self):
+        # 16 groups x 268 s cannot fit the 4200 s budget; extend to cover them.
+        started, now, budget = 0.0, 3000.0, 4200.0
+        deadline = _extended_deadline(budget, started, now, 6, [200, 260, 270], cap=6600)
+        self.assertGreater(deadline, budget)
+        self.assertLessEqual(deadline, 6600)
+        # A healthy provider already fits, so the original deadline stays.
+        self.assertEqual(_extended_deadline(budget, started, now, 6, [100, 110], cap=6600), budget)
+        # Stalled calls near the timeout must not extend the run at all.
+        self.assertEqual(_extended_deadline(budget, started, now, 6, [380, 400], cap=6600), budget)
+        # The cap bounds the extension, and never shrinks an explicit budget.
+        self.assertEqual(_extended_deadline(budget, started, now, 40, [270], cap=6600), 6600)
+        self.assertEqual(_extended_deadline(9000, 0.0, 3000.0, 40, [270], cap=6600), 9000)
 
 
 class DensePacks(unittest.TestCase):
