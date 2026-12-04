@@ -58,6 +58,30 @@ class SinglePassRetry(unittest.TestCase):
         self.assertEqual(report["status"], "GREEN")
         self.assertIn("frontend/src/pages/Home.tsx", files)
 
+    def run_timeout(self, env, first):
+        with patch.dict(os.environ, env, clear=True), \
+                patch("infrastructure.pipeline.ultra_fast._request_part",
+                    side_effect=[first, self.monolith]) as request, \
+                patch("infrastructure.pipeline.ultra_fast._write"), \
+                patch("infrastructure.pipeline.ultra_fast.save_json"), \
+                patch("infrastructure.pipeline.ultra_fast._repair",
+                    return_value={"returncode": 0, "output": ""}):
+            report, files = _compile_single(Mock(), self.requirements, Path("."),
+                Path("."), Mock(), [], {})
+        return report, files, request
+
+    def test_a_timeout_is_retried_once_before_the_chunked_fallback(self):
+        report, files, request = self.run_timeout({},
+            RuntimeError("Request timed out."))
+        self.assertEqual(request.call_count, 2)
+        self.assertIsNotNone(report)
+
+    def test_the_timeout_retry_can_be_disabled(self):
+        report, files, request = self.run_timeout(
+            {"ULTRA_FAST_SINGLE_TIMEOUT_RETRY": "0"}, RuntimeError("Request timed out."))
+        self.assertEqual(request.call_count, 1)
+        self.assertIsNone(report)
+
 
 class PlanSkeleton(unittest.TestCase):
     requirements = """

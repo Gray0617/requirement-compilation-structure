@@ -1214,13 +1214,26 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     payload = {"requirements_yaml": requirements, "file_contract": _contract(),
         "seed_accounts": accounts, "role_contracts": contracts}
     payload = _payload(payload)
-    try:
-        files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
-            payload, require_app=True)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-        console.show("Ultra-fast | Single pass unavailable; switching to continuation groups",
-            str(error)[:1000])
-        return None, {}
+    attempt = 0
+    while True:
+        try:
+            files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
+                payload, require_app=True)
+            break
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            attempt += 1
+            # A timeout says the provider was slow, not that the pack needs
+            # chunking. Measured 2026-12-04 (Keep): the single pass timed out at
+            # 420 s and the fallback then cost five parts and 28 minutes. One
+            # retry costs at most another timeout and can avoid that fallback.
+            if (attempt == 1 and _timeout_error(error)
+                    and _flag("ULTRA_FAST_SINGLE_TIMEOUT_RETRY", "1")):
+                console.show("Ultra-fast | Single pass timed out; retrying once",
+                    str(error)[:600])
+                continue
+            console.show("Ultra-fast | Single pass unavailable; switching to continuation groups",
+                str(error)[:1000])
+            return None, {}
     _write(files, output)
     all_files = dict(files)
     console.show(f"Ultra-fast | Generated {len(files)} files in single pass",
