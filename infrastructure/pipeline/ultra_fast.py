@@ -843,12 +843,21 @@ def _clause_weights(tree):
 
 
 def _chunks(tree, depth=3):
-    """Group leaves by count and by how much behaviour each leaf carries.
+    """Group leaves by count and, for dense packs only, by behaviour weight.
 
     The Sheet pack has 12.5 steps per leaf against 1.3-3.4 for every other pack,
     so a four-leaf group asked for ~50 behaviours at once and the model
     implemented two of them. A step budget keeps dense packs on smaller groups
     while leaving the older packs on four leaves.
+
+    Measured 2026-12-04: applying that clause cap to every pack cut SO from 7
+    groups to 10 and PS from 8 to 11, and SO fell from 55/66 to 11/66 (9/52
+    features). Density measures how hard one request is, not which behaviours
+    belong together; a five-leaf cut splits one page or flow across requests and
+    the parts then overwrite each other. The cap therefore applies only when a
+    pack is genuinely dense (default 8 clauses per leaf); sparse packs keep the
+    four-leaf scaffold followed by eight-leaf groups that the practice tasks
+    were tuned on.
 
     The first group stays small and later groups use the full chunk size.
     Measured 2026-11-28 on SO: an eight-leaf first group came back as a single
@@ -873,13 +882,21 @@ def _chunks(tree, depth=3):
     # carries. Counting step records was format-sensitive - the platform's
     # merged serialization made Sheet look 3x sparser (1/24 features, 6/100) and
     # GitHub 1.5x sparser (5 timeouts, 4 splits). Clauses are stable across
-    # both serializations, so one cap works for every pack.
+    # both serializations.
     weights = _clause_weights(tree)
+    leaves = max(1, len(tree.leaves))
+    density = sum(weights.values()) / leaves
+    try:
+        dense_at = float(os.getenv("ULTRA_FAST_CLAUSE_MIN_DENSITY", "8") or 8)
+    except ValueError:
+        dense_at = 8.0
+    # Only dense packs trade relationship context for smaller requests.
+    cap = clause_cap if density >= dense_at else leaves * clause_cap
     groups, current, steps = [], [], 0
     for leaf in tree.leaves:
         limit = scaffold if (scaffold and not groups) else size
         leaf_steps = weights.get(leaf, 0)
-        if current and (len(current) >= limit or steps + leaf_steps > clause_cap):
+        if current and (len(current) >= limit or steps + leaf_steps > cap):
             groups.append(current)
             current, steps = [], 0
         current.append(leaf)

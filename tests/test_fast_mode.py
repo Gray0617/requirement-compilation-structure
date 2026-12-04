@@ -219,10 +219,19 @@ class DensePacks(unittest.TestCase):
         self.assertEqual(len(groups[1]), 8)
 
     def test_the_budget_can_be_lowered_by_environment(self):
-        tree = self.tree(16, 3, combined=True)
+        tree = self.tree(10, 9, combined=True)
         with patch.dict(os.environ, {"ULTRA_FAST_CHUNK_CLAUSES": "10"}, clear=True):
             groups = _chunks(tree, depth=3)
-        self.assertLess(len(groups[1]), 8)
+        self.assertTrue(all(len(group) <= 2 for group in groups))
+
+    def test_a_sparse_pack_ignores_the_clause_cap(self):
+        # SO/PS/12306 are sparse; a five-leaf cut split pages and flows across
+        # requests and SO fell from 55/66 to 11/66 (2026-12-04).
+        tree = self.tree(18, 4, combined=True)
+        with patch.dict(os.environ, {"ULTRA_FAST_CHUNK_CLAUSES": "10"}, clear=True):
+            groups = _chunks(tree, depth=3)
+        self.assertEqual(len(groups[0]), 4)
+        self.assertEqual(len(groups[1]), 8)
 
 
 class StepDenseChunking(unittest.TestCase):
