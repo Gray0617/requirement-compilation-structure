@@ -3,8 +3,9 @@
 import json
 import os
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
+import httpx
 from dotenv import load_dotenv
 from openai import OpenAI, OpenAIError
 from infrastructure.shared.agent.budgets import fast_mode, model_timeout_seconds
@@ -43,6 +44,25 @@ BACKOFF_SECONDS = max(0.0, float(os.getenv("MODEL_BACKOFF_SECONDS", "2") or 2))
 
 class ModelUnavailable(RuntimeError):
     """The provider stayed unavailable; work must stop rather than be re-planned."""
+
+
+def _stream_enabled() -> bool:
+    """Streaming is opt-in until it is measured on real runs."""
+    return os.getenv("ULTRA_FAST_STREAM", "0").strip().lower() not in {
+        "", "0", "false", "no", "off"}
+
+
+def _stream_seconds(name: str, default: float) -> float:
+    try:
+        return max(1.0, float(os.getenv(name, str(default)) or default))
+    except ValueError:
+        return default
+
+
+def stream_settings() -> tuple[float, float]:
+    """(stall, total) seconds: no chunk for `stall` aborts; total bounds a live stream."""
+    return (_stream_seconds("ULTRA_FAST_STALL_SECONDS", 90.0),
+        _stream_seconds("ULTRA_FAST_STREAM_MAX_SECONDS", 1200.0))
 
 
 def transient_status(error) -> bool:
@@ -187,6 +207,54 @@ class TextModel:
                 sleep(delay)
                 delay *= 2
 
+    def _stream(self, messages: list, mode: str,
+            temperature: float | None) -> tuple[str, str | None, str | None]:
+        """Consume one streamed completion with an inactivity timeout.
+
+        The read timeout is the stall window: a provider that keeps producing
+        reasoning or content is allowed to run past the old fixed 420 s limit,
+        while a silent stream aborts after `ULTRA_FAST_STALL_SECONDS` (90 s).
+        """
+        stall, total = stream_settings()
+        options = {
+            "model": self.name,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "timeout": httpx.Timeout(connect=30.0, read=stall, write=60.0, pool=30.0),
+        }
+        if getattr(self, "json_mode", True):
+            options["response_format"] = {"type": "json_object"}
+        if temperature is not None:
+            options["temperature"] = temperature
+        options.update(reasoning_arguments(self.name, mode))
+        if not getattr(self, "_reasoning_supported", True):
+            options.pop("reasoning_effort", None)
+            options.pop("extra_body", None)
+        started = monotonic()
+        parts: list[str] = []
+        finish = None
+        refusal = None
+        try:
+            stream = self.client.chat.completions.create(
+                **options, **{self._token_parameter: self.max_output_tokens})
+            for chunk in stream:
+                if monotonic() - started > total:
+                    raise RuntimeError(
+                        f"streamed response exceeded {total:.0f} s")
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                finish = choice.finish_reason or finish
+                delta = choice.delta
+                refusal = getattr(delta, "refusal", None) or refusal
+                content = getattr(delta, "content", None)
+                if content:
+                    parts.append(content)
+        except OpenAIError as error:
+            raise RuntimeError(f"Text model request failed: {error}") from error
+        return "".join(parts), finish, refusal
+
     def generate_file_json(self, instructions: str, payload: dict) -> dict:
         """Request one edit-round response without long hidden reasoning.
 
@@ -201,13 +269,28 @@ class TextModel:
             temperature: float | None = None) -> dict:
         """Request JSON using the stage prompt and serialized task data."""
         mode = reasoning or getattr(self, "reasoning", "low")
+        messages = [
+            {"role": "system", "content": instructions.rstrip() + "\n" + JSON_OUTPUT_RULE},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ]
+        if _stream_enabled():
+            content, finish, refusal = self._stream(
+                messages, mode, temperature)
+            if finish == "length":
+                raise ValueError(
+                    f"Model output was truncated (finish_reason=length). The output budget is "
+                    f"{self.max_output_tokens} tokens including reasoning; this is not an input-length error. "
+                    "Return a complete JSON object with only necessary changes/tool calls; omit unchanged files. "
+                    "Do not spend the entire budget restating the task.")
+            if refusal:
+                raise ValueError(f"Text model refused the request: {refusal}")
+            if not content.strip():
+                raise ValueError("Text model returned empty content")
+            return json.loads(content.strip())
         try:
             response = self._request(
                 model=self.name,
-                messages=[
-                    {"role": "system", "content": instructions.rstrip() + "\n" + JSON_OUTPUT_RULE},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
+                messages=messages,
                 **({"response_format": {"type": "json_object"}} if getattr(self, "json_mode", True) else {}),
                 **({"temperature": temperature} if temperature is not None else {}),
                 **reasoning_arguments(self.name, mode),

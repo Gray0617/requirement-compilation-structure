@@ -31,6 +31,67 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
+class StreamingModel(unittest.TestCase):
+    class Delta:
+        def __init__(self, content):
+            self.content = content
+            self.refusal = None
+
+    class Message:
+        pass
+
+    class Choice:
+        def __init__(self, content, finish=None):
+            self.delta = StreamingModel.Delta(content)
+            self.finish_reason = finish
+
+    class Chunk:
+        def __init__(self, choices):
+            self.choices = choices
+
+    def model(self, chunks):
+        class Completions:
+            def create(self, **options):
+                self.options = options
+                return iter(chunks)
+
+        class Chat:
+            completions = Completions()
+
+        class Client:
+            chat = Chat()
+
+        model = TextModel.__new__(TextModel)
+        model.name = "test-model"
+        model.max_output_tokens = 1000
+        model.json_mode = True
+        model._token_parameter = "max_completion_tokens"
+        model._reasoning_supported = True
+        model.client = Client()
+        return model
+
+    def test_a_streamed_completion_joins_content_chunks(self):
+        chunks = [self.Chunk([]), self.Chunk([self.Choice('{"files": ')]),
+            self.Chunk([self.Choice('{}}', finish="stop")])]
+        model = self.model(chunks)
+        content, finish, refusal = model._stream(
+            [{"role": "user", "content": "hi"}], "low", None)
+        self.assertEqual(content, '{"files": {}}')
+        self.assertEqual(finish, "stop")
+        self.assertIsNone(refusal)
+
+    def test_the_stream_uses_a_stall_read_timeout(self):
+        model = self.model([self.Chunk([self.Choice('{}', finish="stop")])])
+        model._stream([{"role": "user", "content": "hi"}], "low", None)
+        timeout = model.client.chat.completions.options["timeout"]
+        self.assertLess(timeout.read, 420)
+
+    def test_generate_json_uses_the_stream_when_enabled(self):
+        model = self.model([self.Chunk([self.Choice('{"ok": true}', finish="stop")])])
+        with patch.dict(os.environ, {"ULTRA_FAST_STREAM": "1"}, clear=True):
+            self.assertEqual(model.generate_json("system", {"x": 1}), {"ok": True})
+
+
 class SinglePassRetry(unittest.TestCase):
     requirements = "id: ROOT\nname: Notes\nchildren: []"
     monolith = {"frontend/src/App.tsx": "export function App() { return null; }"}
