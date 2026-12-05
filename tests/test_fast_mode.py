@@ -24,6 +24,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _role_contracts, _instructions, _region_findings, _repair_files,
     _role_findings, _new_findings, _requirement_tokens, _coverage_retreat,
     _critical_entries,
+    COMPILER_OWNED,
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
@@ -259,6 +260,15 @@ class LatencyBudget(unittest.TestCase):
         # The cap bounds the extension, and never shrinks an explicit budget.
         self.assertEqual(_extended_deadline(budget, started, now, 40, [270], cap=6600), 6600)
         self.assertEqual(_extended_deadline(9000, 0.0, 3000.0, 40, [270], cap=6600), 9000)
+
+
+class ExprRuntime(unittest.TestCase):
+    def test_the_template_ships_a_compiler_owned_evaluator(self):
+        template = (Path(__file__).resolve().parents[1]
+            / "infrastructure/shared/project/templates/frontend/src/expr-runtime.ts")
+        self.assertTrue(template.is_file())
+        self.assertIn("evaluateExpression", template.read_text(encoding="utf-8"))
+        self.assertIn("frontend/src/expr-runtime.ts", COMPILER_OWNED)
 
 
 class SharedStateTrigger(unittest.TestCase):

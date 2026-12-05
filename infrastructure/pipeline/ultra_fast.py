@@ -276,8 +276,15 @@ This is a self-contained web application. Follow these rules:
   remove a duplicate: remove the duplicate instead.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
+- When the requirement defines formulas, expressions or computed cells, import the
+  compiler-owned evaluator: `import { evaluateExpression, isFormula } from
+  "./expr-runtime"` (or `../expr-runtime` from pages). Commit both direct cell
+  editing and the formula bar through one handler: store the raw text, render
+  evaluateExpression(raw, address => rawCell(address)), and never concatenate an
+  error code with the raw formula. Do not ship a second formula parser.
 - Return complete file contents, never diffs or placeholders. Keep files under
-  frontend/src. Do not return main.tsx, ui-runtime.ts, package.json or backend files.
+  frontend/src. Do not return main.tsx, ui-runtime.ts, expr-runtime.ts, package.json
+  or backend files.
 """
 
 REFINE_RULES = """
@@ -378,7 +385,8 @@ diff or only an explanation.
 """
 
 FILE_PREFIX = "frontend/src/"
-COMPILER_OWNED = {"frontend/src/main.tsx", "frontend/src/ui-runtime.ts"}
+COMPILER_OWNED = {"frontend/src/main.tsx", "frontend/src/ui-runtime.ts",
+    "frontend/src/expr-runtime.ts"}
 SINGLE_PASS_CHARS = 20_000
 
 
