@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import yaml
+
 from infrastructure.shared.agent.budgets import (clamp_attempts, clamp_tests,
     clamp_turns, fast_mode, model_timeout_seconds, skip_generated_tests,
     skip_independent_acceptance, ultra_fast_mode)
@@ -15,7 +17,7 @@ from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
-    _chunk_report, _chunks, _clause_weights, _median_latency, _merge_allowed, _extended_deadline, _failure_budget, _gap_audit, _maybe_seed_repair,
+    _chunk_report, _chunks, _domain_chunks, _clause_weights, _median_latency, _merge_allowed, _extended_deadline, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
     _new_duplicates, _page_guard, _page_headings,
     _part_reasoning, _payload, _request_part, _requirement_depth, _resume_state,
@@ -256,6 +258,55 @@ class LatencyBudget(unittest.TestCase):
         # The cap bounds the extension, and never shrinks an explicit budget.
         self.assertEqual(_extended_deadline(budget, started, now, 40, [270], cap=6600), 6600)
         self.assertEqual(_extended_deadline(9000, 0.0, 3000.0, 40, [270], cap=6600), 9000)
+
+
+class DomainChunks(unittest.TestCase):
+    def tree(self, spec):
+        return RequirementTree(yaml.safe_load(spec))
+
+    def leaf(self, rid):
+        return f"""{{id: {rid}, name: {rid}, scenarios: [{{steps: [{{Given: g, When: w, Then: t}}]}}]}}"""
+
+    def test_a_small_subtree_never_splits_across_groups(self):
+        children = ", ".join(self.leaf(f"A{index}") for index in range(3))
+        tree = self.tree(f"""id: ROOT
+name: Shop
+children:
+  - id: A
+    name: A
+    children: [{children}]
+  - id: B
+    name: B
+    children: [{", ".join(self.leaf(f"B{index}") for index in range(3))}]
+  - id: C
+    name: C
+    children: [{", ".join(self.leaf(f"C{index}") for index in range(3))}]
+""")
+        groups = _domain_chunks(tree)
+        for name in ("A", "B", "C"):
+            home = [group for group in groups if any(leaf.startswith(name) for leaf in group)]
+            self.assertEqual(len(home), 1, name)
+        self.assertTrue(all(len(group) <= 8 for group in groups))
+
+    def test_a_large_subtree_splits_at_its_children(self):
+        def child(prefix, count):
+            return f"""{{id: {prefix}, name: {prefix}, children: [{", ".join(self.leaf(f"{prefix}{index}") for index in range(count))}]}}"""
+        tree = self.tree(f"""id: ROOT
+name: Shop
+children:
+  - id: A
+    name: A
+    children: [{child("A1", 5)}, {child("A2", 5)}]
+  - id: Z
+    name: Z
+    children: [{", ".join(self.leaf(f"Z{index}") for index in range(6))}]
+""")
+        groups = _domain_chunks(tree)
+        a1 = [group for group in groups if any(leaf.startswith("A1") for leaf in group)]
+        a2 = [group for group in groups if any(leaf.startswith("A2") for leaf in group)]
+        self.assertEqual(len(a1), 1)
+        self.assertEqual(len(a2), 1)
+        self.assertEqual(sum(len(group) for group in groups), 16)
 
 
 class DensePacks(unittest.TestCase):

@@ -906,6 +906,63 @@ def _chunks(tree, depth=3):
     return groups
 
 
+def _domain_chunks(tree, depth=3):
+    """Group whole requirement subtrees; split a subtree only when it is too large.
+
+    Offline analysis (2026-12-04, docs/RUN-ANALYSIS.md): a leaf-count cut splits
+    pages that carry several requirements across parts, and later parts then
+    rewrite the same page/store. Units never cross a subtree boundary, so a
+    small page always lands in one request. Packs whose subtrees exceed the
+    leaf budget are split at the next level, not at arbitrary leaf counts.
+    """
+    size_limit = max(1, int(os.getenv("ULTRA_FAST_CHUNK_LEAVES",
+        str(_default_chunk_size(depth)))))
+    weights = _clause_weights(tree)
+    try:
+        clause_cap = max(1, int(os.getenv("ULTRA_FAST_CHUNK_CLAUSES", "25") or 25))
+    except ValueError:
+        clause_cap = 25
+    try:
+        dense_at = float(os.getenv("ULTRA_FAST_CLAUSE_MIN_DENSITY", "8") or 8)
+    except ValueError:
+        dense_at = 8.0
+    leaves_under = {}
+
+    def leaves(rid):
+        if rid in leaves_under:
+            return leaves_under[rid]
+        kids = tree.children.get(rid) or []
+        out = [rid] if not kids else [leaf for kid in kids for leaf in leaves(kid)]
+        leaves_under[rid] = out
+        return out
+
+    def units(rid):
+        kids = tree.children.get(rid) or []
+        if not kids or len(leaves(rid)) <= size_limit:
+            return [leaves(rid)]
+        out = []
+        for kid in kids:
+            out.extend(units(kid))
+        return out
+
+    child_ids = {kid for kids in tree.children.values() for kid in kids}
+    roots = [rid for rid in tree.requirements if rid not in child_ids]
+    all_units = [unit for rid in roots for unit in units(rid)]
+    density = sum(weights.values()) / max(1, len(tree.leaves))
+    cap = clause_cap if density >= dense_at else sum(weights.values()) + 1
+    groups, current, steps = [], [], 0
+    for unit in all_units:
+        weight = sum(weights.get(leaf, 0) for leaf in unit)
+        if current and (len(current) + len(unit) > size_limit or steps + weight > cap):
+            groups.append(current)
+            current, steps = [], 0
+        current.extend(unit)
+        steps += weight
+    if current:
+        groups.append(current)
+    return groups
+
+
 CORE_FILES = ("frontend/src/App.tsx", "frontend/src/store.ts", "frontend/src/store.tsx")
 # Split camelCase and paths so "QuestionFeed.tsx" offers "question" and "feed".
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
@@ -1422,8 +1479,10 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     if plan:
         save_json(arc_dir / "plan.json", plan)
     done = done or set()
-    queue = [group for group in _chunks(tree, depth=_requirement_depth(root))
-        if not set(group) <= done]
+    chunks = (_domain_chunks(tree, depth=_requirement_depth(root))
+        if _flag("ULTRA_FAST_DOMAIN_CHUNKS", "0")
+        else _chunks(tree, depth=_requirement_depth(root)))
+    queue = [group for group in chunks if not set(group) <= done]
     initial_total = len(queue)
     max_attempts, time_budget = _chunk_budget()
     max_failures = _failure_budget()
