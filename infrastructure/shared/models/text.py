@@ -5,11 +5,10 @@ import os
 from pathlib import Path
 from time import monotonic, sleep
 
-import httpx
 from dotenv import load_dotenv
 from openai import OpenAI, OpenAIError
 from infrastructure.shared.agent.budgets import fast_mode, model_timeout_seconds
-from infrastructure.utils.presentation.model_io import http_client, invoke
+from infrastructure.utils.presentation.model_io import http_client, http_timeout, invoke
 
 
 DEFAULT_MODEL = "deepseek-flash"
@@ -221,7 +220,7 @@ class TextModel:
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "timeout": httpx.Timeout(connect=30.0, read=stall, write=60.0, pool=30.0),
+            "timeout": http_timeout(connect=30.0, read=stall, write=60.0, pool=30.0),
         }
         if getattr(self, "json_mode", True):
             options["response_format"] = {"type": "json_object"}

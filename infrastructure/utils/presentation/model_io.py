@@ -98,10 +98,35 @@ def _http_response(response: httpx.Response) -> None:
         request_id=response.headers.get("x-request-id"), body=response.text)
 
 
+def sdk_httpx():
+    """The httpx module the installed OpenAI SDK builds its client with.
+
+    Some SDK builds vendor the transport as `httpx2`; passing an `httpx.Timeout`
+    then raises a TypeError. The competition runner image uses such a build
+    (openai 3.35.1 + httpx2 2.13.1), so pick the SDK's own module when present.
+    """
+    try:
+        import importlib
+        from openai import DefaultHttpxClient
+        for klass in DefaultHttpxClient.__mro__:
+            package = klass.__module__.split(".")[0]
+            if package in {"httpx", "httpx2"}:
+                return importlib.import_module(package)
+    except Exception:  # noqa: BLE001 - fall back to the plain httpx module
+        pass
+    return httpx
+
+
+def http_timeout(seconds: float | None = None, **parts):
+    """Timeout object accepted by the SDK's transport (httpx or httpx2)."""
+    timeout = sdk_httpx().Timeout
+    return timeout(**parts) if parts else timeout(seconds)
+
+
 def http_client() -> httpx.Client:
     """Connect directly, retaining audit hooks and the SDK's transport limits."""
     from openai import DefaultHttpxClient
-    return DefaultHttpxClient(trust_env=False, timeout=httpx.Timeout(600),
+    return DefaultHttpxClient(trust_env=False, timeout=http_timeout(600),
         event_hooks={"request": [_http_request], "response": [_http_response]})
 
 
