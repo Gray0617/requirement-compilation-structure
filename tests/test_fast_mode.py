@@ -27,6 +27,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
+    _shared_state,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -258,6 +259,20 @@ class LatencyBudget(unittest.TestCase):
         # The cap bounds the extension, and never shrinks an explicit budget.
         self.assertEqual(_extended_deadline(budget, started, now, 40, [270], cap=6600), 6600)
         self.assertEqual(_extended_deadline(9000, 0.0, 3000.0, 40, [270], cap=6600), 9000)
+
+
+class SharedStateTrigger(unittest.TestCase):
+    def test_sheet_and_github_session_wording_enables_server_state(self):
+        self.assertTrue(_shared_state(
+            "The workbook remains visible in the same or a later browser session."))
+        self.assertTrue(_shared_state(
+            "The visitor starts in a fresh unauthenticated browser session."))
+        self.assertTrue(_shared_state("A fresh browser opens the workspace."))
+        self.assertTrue(_shared_state("two independent browser contexts"))
+
+    def test_a_plain_browser_mention_does_not_trigger(self):
+        self.assertFalse(_shared_state("Open the page in a web browser."))
+        self.assertFalse(_shared_state(""))
 
 
 class DomainChunks(unittest.TestCase):

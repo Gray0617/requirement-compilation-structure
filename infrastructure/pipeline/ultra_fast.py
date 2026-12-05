@@ -2067,10 +2067,21 @@ def role_contracts_enabled() -> bool:
         "", "0", "false", "no", "off"}
 
 
+SHARED_STATE_PHRASES = ("browser context", "independent browser",
+    "browser session", "fresh browser", "fresh session", "new browser")
+
+
 def _shared_state(requirements):
-    """True when scenarios run users in independent browser contexts."""
+    """True when scenarios start users in a fresh browser session.
+
+    Sheet says "new/later browser session" and GitHub says "fresh
+    unauthenticated browser session"; the old trigger only matched "browser
+    context"/"independent browser", so neither competition pack ever received
+    the server-state rule. A local Sheet build then lost A1 in a new context
+    (docs/RUN-ANALYSIS.md).
+    """
     text = (requirements or "").lower()
-    return "browser context" in text or "independent browser" in text
+    return any(phrase in text for phrase in SHARED_STATE_PHRASES)
 
 
 def _flag(name, default="1"):
