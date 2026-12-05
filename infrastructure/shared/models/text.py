@@ -285,7 +285,8 @@ class TextModel:
             if refusal:
                 raise ValueError(f"Text model refused the request: {refusal}")
             if not content.strip():
-                raise ValueError("Text model returned empty content")
+                raise ValueError(
+                    f"Text model returned empty content (finish_reason={finish})")
             return json.loads(content.strip())
         try:
             response = self._request(
