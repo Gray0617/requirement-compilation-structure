@@ -276,15 +276,8 @@ This is a self-contained web application. Follow these rules:
   remove a duplicate: remove the duplicate instead.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
-- When the requirement defines formulas, expressions or computed cells, import the
-  compiler-owned evaluator: `import { evaluateExpression, isFormula } from
-  "./expr-runtime"` (or `../expr-runtime` from pages). Commit both direct cell
-  editing and the formula bar through one handler: store the raw text, render
-  evaluateExpression(raw, address => rawCell(address)), and never concatenate an
-  error code with the raw formula. Do not ship a second formula parser.
 - Return complete file contents, never diffs or placeholders. Keep files under
-  frontend/src. Do not return main.tsx, ui-runtime.ts, expr-runtime.ts, package.json
-  or backend files.
+  frontend/src. Do not return main.tsx, ui-runtime.ts, package.json or backend files.
 """
 
 REFINE_RULES = """
@@ -347,6 +340,16 @@ SHARED_STATE_RULE = """
   await PUT of the complete state before navigating or showing the result.
   Keep a synchronous in-memory copy for rendering. localStorage may be a cache,
   but it must not be the source of truth: separate contexts cannot see it.
+"""
+
+FORMULA_RULE = """
+- When the requirement defines formulas, expressions or computed cells, import the
+  compiler-owned evaluator: `import { evaluateExpression, isFormula } from
+  "./expr-runtime"` (or `../expr-runtime` from pages). Commit both direct cell
+  editing and the formula bar through one handler: store the raw text, render
+  evaluateExpression(raw, address => rawCell(address)), and never concatenate an
+  error code with the raw formula. Do not ship a second formula parser. Do not
+  return expr-runtime.ts; the compiler owns it.
 """
 
 SEED_REPAIR_SUFFIX = """
@@ -1262,7 +1265,8 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
         "correction": {"error": error_text}})
     try:
         files = _request_part(model,
-            _instructions(contracts, _shared_state(requirements_yaml)) + REPAIR_SUFFIX,
+            _instructions(contracts, _shared_state(requirements_yaml),
+                _formula_pack(requirements_yaml)) + REPAIR_SUFFIX,
             payload, require_app=False)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
         console.show(f"Ultra-fast | Repair failed for part {part}/{total}", str(error)[:1000])
@@ -1282,8 +1286,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     attempt = 0
     while True:
         try:
-            files = _request_part(model, _instructions(contracts, _shared_state(requirements)),
-                payload, require_app=True)
+            files = _request_part(model, _instructions(contracts, _shared_state(requirements),
+                _formula_pack(requirements)), payload, require_app=True)
             break
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             attempt += 1
@@ -1320,7 +1324,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
                 "Return a modular file map instead of one monolithic file."}})
         try:
             retried = _request_part(model,
-                _instructions(contracts, _shared_state(requirements)) + SINGLE_RETRY,
+                _instructions(contracts, _shared_state(requirements),
+                _formula_pack(requirements)) + SINGLE_RETRY,
                 retry_payload, require_app=True)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             console.show("Ultra-fast | Modular retry unavailable", str(error)[:600])
@@ -1477,6 +1482,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         accounts, done=None):
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
+    formula = _formula_pack(requirements)
     plan = None
     if _flag("ULTRA_FAST_PLAN_SKELETON", "1"):
         plan = _plan_skeleton(requirements)
@@ -1582,7 +1588,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             if known_issues and _flag("ULTRA_FAST_STATIC_ISSUES"):
                 payload["known_issues"] = known_issues
             payload = _payload(payload, full_context=full_context)
-        prompt = (_instructions(part_contracts, shared_state)
+        prompt = (_instructions(part_contracts, shared_state, formula)
             + PHASED_SUFFIX.format(part=part, total=total)
             + (PLAN_RULE if plan else ""))
         part_reasoning = _part_reasoning(part)
@@ -2092,21 +2098,38 @@ def _shared_state(requirements):
     return any(phrase in text for phrase in SHARED_STATE_PHRASES)
 
 
+FORMULA_PHRASES = ("spreadsheet", "workbook", "worksheet", "formula bar")
+
+
+def _formula_pack(requirements):
+    """True only for packs that actually ask for spreadsheet formulas.
+
+    v54 sent the formula rule to every task; three StackOverflow samples fell to
+    36/10/29 while v53 (same code without the rule) held 53 (docs/RUN-ANALYSIS.md).
+    The rule is useful for Sheet and noise elsewhere, so it is triggered by pack
+    vocabulary. Only the Sheet pack matches these phrases.
+    """
+    text = (requirements or "").lower()
+    return any(phrase in text for phrase in FORMULA_PHRASES)
+
+
 def _flag(name, default="1"):
     """Environment switch for one experiment, on unless explicitly disabled."""
     return os.getenv(name, default).strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _instructions(contracts, shared=False):
+def _instructions(contracts, shared=False, formula=False):
     return (INSTRUCTIONS + (RULES_V2 if _flag("ULTRA_FAST_RULES_V2") else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
-        + (SHARED_STATE_RULE if shared else ""))
+        + (SHARED_STATE_RULE if shared else "")
+        + (FORMULA_RULE if formula else ""))
 
 
-def _refine_prompt(contracts, shared=False):
+def _refine_prompt(contracts, shared=False, formula=False):
     return (INSTRUCTIONS + (RULES_V2 if _flag("ULTRA_FAST_RULES_V2") else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
-        + (SHARED_STATE_RULE if shared else "") + REFINE_RULES
+        + (SHARED_STATE_RULE if shared else "")
+        + (FORMULA_RULE if formula else "") + REFINE_RULES
         + (ROLE_CONTRACT_REFINE_RULE if contracts else ""))
 
 
@@ -2221,7 +2244,8 @@ def refine_application(model, requirements, output, arc_dir, console):
         max(int(previous_timeout or 0), 600))
     try:
         files = _request_part(model,
-            _refine_prompt(contracts, _shared_state(requirements)),
+            _refine_prompt(contracts, _shared_state(requirements),
+                _formula_pack(requirements)),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
@@ -2295,7 +2319,8 @@ def _gap_audit(model, requirements, output, console):
         "file_contract": _contract()})
     try:
         answer = model.generate_json(
-            _instructions({}, _shared_state(requirements)) + AUDIT_SUFFIX,
+            _instructions({}, _shared_state(requirements),
+                _formula_pack(requirements)) + AUDIT_SUFFIX,
             payload, temperature=0.0, reasoning="low")
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Gap audit unavailable", str(error)[:400])
@@ -2390,7 +2415,8 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
         "role_contracts": contracts, "missing_seed_accounts": gaps})
     try:
         files = _request_part(model,
-            _instructions(contracts, _shared_state(requirements)) + SEED_REPAIR_SUFFIX,
+            _instructions(contracts, _shared_state(requirements),
+                _formula_pack(requirements)) + SEED_REPAIR_SUFFIX,
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,

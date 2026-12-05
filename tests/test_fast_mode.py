@@ -28,7 +28,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
-    _shared_state,
+    _shared_state, _formula_pack,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -283,6 +283,19 @@ class SharedStateTrigger(unittest.TestCase):
     def test_a_plain_browser_mention_does_not_trigger(self):
         self.assertFalse(_shared_state("Open the page in a web browser."))
         self.assertFalse(_shared_state(""))
+
+
+class FormulaRuleTrigger(unittest.TestCase):
+    def test_spreadsheet_pack_receives_the_formula_rule(self):
+        self.assertTrue(_formula_pack("The spreadsheet workbook keeps formulas."))
+        self.assertIn("evaluateExpression", _instructions({}, formula=True))
+        self.assertNotIn("expr-runtime", _instructions({}, formula=False))
+
+    def test_other_packs_do_not_receive_the_formula_rule(self):
+        self.assertFalse(_formula_pack(
+            "Users ask questions and add answers; a user's reputation is computed."))
+        self.assertFalse(_formula_pack("Create a repository and open an issue."))
+        self.assertFalse(_formula_pack(""))
 
 
 class DomainChunks(unittest.TestCase):
