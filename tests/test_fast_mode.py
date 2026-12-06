@@ -279,6 +279,12 @@ class SharedStateTrigger(unittest.TestCase):
             "The visitor starts in a fresh unauthenticated browser session."))
         self.assertTrue(_shared_state("two independent browser contexts"))
 
+    def test_the_rule_overrides_the_localstorage_and_backend_bullets(self):
+        prompt = _instructions({}, shared=True)
+        self.assertIn("OVERRIDE of the earlier persistence and backend bullets", prompt)
+        self.assertIn("do NOT apply to this application", prompt)
+        self.assertNotIn("OVERRIDE of the earlier", _instructions({}, shared=False))
+
     def test_a_bare_fresh_browser_mention_does_not_trigger(self):
         # 12306/bookstack/keep only say "fresh browser"; v52 without the rule
         # scored 128/142 and 86/142 while v54/v55 with it scored 47-97.

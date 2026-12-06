@@ -330,16 +330,20 @@ ROLE_CONTRACT_REFINE_RULE = """
 """
 
 SHARED_STATE_RULE = """
-- This application is exercised by independent browser contexts that do not
-  share localStorage: another signed-in account may need to see data created in
-  a different context. Persist mutable application data on the server. The
-  backend already exposes:
+- OVERRIDE of the earlier persistence and backend bullets: this application is
+  exercised by independent browser contexts that do not share localStorage.
+  The "Persist all mutable data in window.localStorage" bullet and the
+  "do not require a backend" bullet do NOT apply to this application; the
+  template backend below is part of it and must be used. Persist mutable
+  application data on the server; localStorage may be a best-effort cache, but
+  it must not be the source of truth, because separate contexts cannot see it.
+- The backend already exposes:
   GET /api/state/<key> -> {"key": "<key>", "value": <json or null>}
-  PUT /api/state/<key> with JSON body {"value": <json>} (await the response)
+  PUT /api/state/<key> with JSON body {"value": <json>}
   On boot, GET the whole state (for example key "app"); after every mutation,
   await PUT of the complete state before navigating or showing the result.
-  Keep a synchronous in-memory copy for rendering. localStorage may be a cache,
-  but it must not be the source of truth: separate contexts cannot see it.
+  Keep a synchronous in-memory copy for rendering so the UI never waits on a
+  network round trip between keystrokes.
 """
 
 FORMULA_RULE = """
