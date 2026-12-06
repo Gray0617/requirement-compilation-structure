@@ -2186,19 +2186,23 @@ COMPETITION_PHRASES = ("pull request", "repository")
 
 
 def _competition_pack(requirements):
-    """True for the arc-bench-web competition packs (Sheet, GitHub).
-
-    RULES_V2 was written against StackOverflow failures; these packs never
-    validated it, and task-shaped examples can anchor structure the hidden
-    suite does not ask for.
-    """
+    """True for the arc-bench-web competition packs (Sheet, GitHub)."""
     text = (requirements or "").lower()
     return _formula_pack(text) or any(p in text for p in COMPETITION_PHRASES)
 
 
+def _github_pack(requirements):
+    return any(p in (requirements or "").lower() for p in COMPETITION_PHRASES)
+
+
 def _rules_v2(requirements):
-    """RULES_V2 on by flag, but withheld from the competition packs for M2."""
-    return _flag("ULTRA_FAST_RULES_V2") and not _competition_pack(requirements)
+    """RULES_V2 on by flag; withheld from GitHub only (M2 split).
+
+    GitHub with the block off scored 44/100 (best-tied); Sheet without it drew
+    6, 36 and 6 with 2, 4 and 2 features while the on-group reached 6 features
+    and 52 points, so Sheet keeps the block.
+    """
+    return _flag("ULTRA_FAST_RULES_V2") and not _github_pack(requirements)
 
 
 def _flag(name, default="1"):

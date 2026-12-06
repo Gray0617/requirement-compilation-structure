@@ -346,13 +346,13 @@ class DuplicateCellRoles(unittest.TestCase):
 
 
 class RulesV2Gate(unittest.TestCase):
-    def test_competition_packs_do_not_receive_rules_v2(self):
+    def test_only_github_loses_rules_v2(self):
         os.environ["ULTRA_FAST_RULES_V2"] = "1"
-        self.assertFalse(_rules_v2("The workbook keeps formulas in each worksheet."))
         self.assertFalse(_rules_v2("Open a pull request in the repository."))
+        self.assertTrue(_rules_v2("The workbook keeps formulas in each worksheet."))
         self.assertTrue(_rules_v2("Users ask questions and post answers."))
         self.assertNotIn("A named region contains exactly",
-            _instructions({}, v2=_rules_v2("a workbook with worksheets")))
+            _instructions({}, v2=_rules_v2("a pull request in a repository")))
 
     def test_master_flag_still_disables_rules_v2_everywhere(self):
         os.environ["ULTRA_FAST_RULES_V2"] = "0"
