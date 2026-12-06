@@ -1266,7 +1266,8 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
     try:
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements_yaml),
-                _formula_pack(requirements_yaml)) + REPAIR_SUFFIX,
+                _formula_pack(requirements_yaml),
+                _rules_v2(requirements_yaml)) + REPAIR_SUFFIX,
             payload, require_app=False)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
         console.show(f"Ultra-fast | Repair failed for part {part}/{total}", str(error)[:1000])
@@ -1287,7 +1288,7 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     while True:
         try:
             files = _request_part(model, _instructions(contracts, _shared_state(requirements),
-                _formula_pack(requirements)), payload, require_app=True)
+                _formula_pack(requirements), _rules_v2(requirements)), payload, require_app=True)
             break
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             attempt += 1
@@ -1325,7 +1326,7 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
         try:
             retried = _request_part(model,
                 _instructions(contracts, _shared_state(requirements),
-                _formula_pack(requirements)) + SINGLE_RETRY,
+                _formula_pack(requirements), _rules_v2(requirements)) + SINGLE_RETRY,
                 retry_payload, require_app=True)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             console.show("Ultra-fast | Modular retry unavailable", str(error)[:600])
@@ -1483,6 +1484,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     """Extend a small file map in leaf groups, splitting groups that fail upstream."""
     shared_state = _shared_state(requirements)
     formula = _formula_pack(requirements)
+    rules_v2 = _rules_v2(requirements)
     plan = None
     if _flag("ULTRA_FAST_PLAN_SKELETON", "1"):
         plan = _plan_skeleton(requirements)
@@ -1588,7 +1590,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             if known_issues and _flag("ULTRA_FAST_STATIC_ISSUES"):
                 payload["known_issues"] = known_issues
             payload = _payload(payload, full_context=full_context)
-        prompt = (_instructions(part_contracts, shared_state, formula)
+        prompt = (_instructions(part_contracts, shared_state, formula, rules_v2)
             + PHASED_SUFFIX.format(part=part, total=total)
             + (PLAN_RULE if plan else ""))
         part_reasoning = _part_reasoning(part)
@@ -2112,21 +2114,43 @@ def _formula_pack(requirements):
     text = (requirements or "").lower()
     return any(phrase in text for phrase in FORMULA_PHRASES)
 
+COMPETITION_PHRASES = ("pull request", "repository")
+
+
+def _competition_pack(requirements):
+    """True for the arc-bench-web competition packs (Sheet, GitHub).
+
+    RULES_V2 was written against StackOverflow failures; these packs never
+    validated it, and task-shaped examples can anchor structure the hidden
+    suite does not ask for.
+    """
+    text = (requirements or "").lower()
+    return _formula_pack(text) or any(p in text for p in COMPETITION_PHRASES)
+
+
+def _rules_v2(requirements):
+    """RULES_V2 on by flag, but withheld from the competition packs for M2."""
+    return _flag("ULTRA_FAST_RULES_V2") and not _competition_pack(requirements)
+
 
 def _flag(name, default="1"):
     """Environment switch for one experiment, on unless explicitly disabled."""
     return os.getenv(name, default).strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _instructions(contracts, shared=False, formula=False):
-    return (INSTRUCTIONS + (RULES_V2 if _flag("ULTRA_FAST_RULES_V2") else "")
+def _instructions(contracts, shared=False, formula=False, v2=None):
+    if v2 is None:
+        v2 = _flag("ULTRA_FAST_RULES_V2")
+    return (INSTRUCTIONS + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_RULE if shared else "")
         + (FORMULA_RULE if formula else ""))
 
 
-def _refine_prompt(contracts, shared=False, formula=False):
-    return (INSTRUCTIONS + (RULES_V2 if _flag("ULTRA_FAST_RULES_V2") else "")
+def _refine_prompt(contracts, shared=False, formula=False, v2=None):
+    if v2 is None:
+        v2 = _flag("ULTRA_FAST_RULES_V2")
+    return (INSTRUCTIONS + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_RULE if shared else "")
         + (FORMULA_RULE if formula else "") + REFINE_RULES
@@ -2245,7 +2269,7 @@ def refine_application(model, requirements, output, arc_dir, console):
     try:
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements),
-                _formula_pack(requirements)),
+                _formula_pack(requirements), _rules_v2(requirements)),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
@@ -2320,7 +2344,7 @@ def _gap_audit(model, requirements, output, console):
     try:
         answer = model.generate_json(
             _instructions({}, _shared_state(requirements),
-                _formula_pack(requirements)) + AUDIT_SUFFIX,
+                _formula_pack(requirements), _rules_v2(requirements)) + AUDIT_SUFFIX,
             payload, temperature=0.0, reasoning="low")
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Gap audit unavailable", str(error)[:400])
@@ -2416,7 +2440,7 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
     try:
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements),
-                _formula_pack(requirements)) + SEED_REPAIR_SUFFIX,
+                _formula_pack(requirements), _rules_v2(requirements)) + SEED_REPAIR_SUFFIX,
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,

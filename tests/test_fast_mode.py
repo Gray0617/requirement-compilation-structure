@@ -28,7 +28,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
-    _shared_state, _formula_pack,
+    _shared_state, _formula_pack, _rules_v2,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -298,6 +298,24 @@ class FormulaRuleTrigger(unittest.TestCase):
             "Users ask questions and add answers; a user's reputation is computed."))
         self.assertFalse(_formula_pack("Create a repository and open an issue."))
         self.assertFalse(_formula_pack(""))
+
+
+class RulesV2Gate(unittest.TestCase):
+    def test_competition_packs_do_not_receive_rules_v2(self):
+        os.environ["ULTRA_FAST_RULES_V2"] = "1"
+        self.assertFalse(_rules_v2("The workbook keeps formulas in each worksheet."))
+        self.assertFalse(_rules_v2("Open a pull request in the repository."))
+        self.assertTrue(_rules_v2("Users ask questions and post answers."))
+        self.assertNotIn("A named region contains exactly",
+            _instructions({}, v2=_rules_v2("a workbook with worksheets")))
+
+    def test_master_flag_still_disables_rules_v2_everywhere(self):
+        os.environ["ULTRA_FAST_RULES_V2"] = "0"
+        try:
+            self.assertFalse(_rules_v2("Users ask questions and post answers."))
+            self.assertNotIn("A named region contains exactly", _instructions({}))
+        finally:
+            os.environ["ULTRA_FAST_RULES_V2"] = "1"
 
 
 class DomainChunks(unittest.TestCase):
