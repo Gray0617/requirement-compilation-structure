@@ -330,20 +330,23 @@ ROLE_CONTRACT_REFINE_RULE = """
 """
 
 SHARED_STATE_RULE = """
-- OVERRIDE of the earlier persistence and backend bullets: this application is
-  exercised by independent browser contexts that do not share localStorage.
-  The "Persist all mutable data in window.localStorage" bullet and the
-  "do not require a backend" bullet do NOT apply to this application; the
-  template backend below is part of it and must be used. Persist mutable
-  application data on the server; localStorage may be a best-effort cache, but
-  it must not be the source of truth, because separate contexts cannot see it.
-- The backend already exposes:
+- This application is exercised by independent browser contexts that do not
+  share localStorage: another signed-in account may need to see data created in
+  a different context. Persist mutable application data on the server. The
+  backend already exposes:
   GET /api/state/<key> -> {"key": "<key>", "value": <json or null>}
   PUT /api/state/<key> with JSON body {"value": <json>}
   On boot, GET the whole state (for example key "app"); after every mutation,
   await PUT of the complete state before navigating or showing the result.
-  Keep a synchronous in-memory copy for rendering so the UI never waits on a
-  network round trip between keystrokes.
+  Keep a synchronous in-memory copy for rendering. localStorage may be a cache,
+  but it must not be the source of truth: separate contexts cannot see it.
+"""
+
+SHARED_STATE_OVERRIDE = """
+- OVERRIDE of the earlier persistence and backend bullets: the "Persist all
+  mutable data in window.localStorage" bullet and the "do not require a
+  backend" bullet do NOT apply to this application; the template backend below
+  is part of it and must be used.
 """
 
 FEATURE_CHECKLIST_RULE = """
@@ -1304,7 +1307,8 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements_yaml),
                 _formula_pack(requirements_yaml),
-                _rules_v2(requirements_yaml)) + REPAIR_SUFFIX,
+                _rules_v2(requirements_yaml),
+                _competition_pack(requirements_yaml)) + REPAIR_SUFFIX,
             payload, require_app=False)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
         console.show(f"Ultra-fast | Repair failed for part {part}/{total}", str(error)[:1000])
@@ -1325,7 +1329,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
     while True:
         try:
             files = _request_part(model, _instructions(contracts, _shared_state(requirements),
-                _formula_pack(requirements), _rules_v2(requirements)), payload, require_app=True)
+                _formula_pack(requirements), _rules_v2(requirements),
+                _competition_pack(requirements)), payload, require_app=True)
             break
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             attempt += 1
@@ -1363,7 +1368,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
         try:
             retried = _request_part(model,
                 _instructions(contracts, _shared_state(requirements),
-                _formula_pack(requirements), _rules_v2(requirements)) + SINGLE_RETRY,
+                _formula_pack(requirements), _rules_v2(requirements),
+                _competition_pack(requirements)) + SINGLE_RETRY,
                 retry_payload, require_app=True)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             console.show("Ultra-fast | Modular retry unavailable", str(error)[:600])
@@ -1627,7 +1633,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             if known_issues and _flag("ULTRA_FAST_STATIC_ISSUES"):
                 payload["known_issues"] = known_issues
             payload = _payload(payload, full_context=full_context)
-        prompt = (_instructions(part_contracts, shared_state, formula, rules_v2)
+        prompt = (_instructions(part_contracts, shared_state, formula, rules_v2,
+            _competition_pack(requirements))
             + PHASED_SUFFIX.format(part=part, total=total)
             + (PLAN_RULE if plan else ""))
         part_reasoning = _part_reasoning(part)
@@ -2210,20 +2217,23 @@ def _flag(name, default="1"):
     return os.getenv(name, default).strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _instructions(contracts, shared=False, formula=False, v2=None):
+def _instructions(contracts, shared=False, formula=False, v2=None, override=False):
     if v2 is None:
         v2 = _flag("ULTRA_FAST_RULES_V2")
     return (INSTRUCTIONS + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
+        + (SHARED_STATE_OVERRIDE if (shared and override) else "")
         + (SHARED_STATE_RULE if shared else "")
         + (FORMULA_RULE if formula else ""))
 
 
-def _refine_prompt(contracts, shared=False, formula=False, v2=None, checklist=False):
+def _refine_prompt(contracts, shared=False, formula=False, v2=None, checklist=False,
+        override=False):
     if v2 is None:
         v2 = _flag("ULTRA_FAST_RULES_V2")
     return (INSTRUCTIONS + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
+        + (SHARED_STATE_OVERRIDE if (shared and override) else "")
         + (SHARED_STATE_RULE if shared else "")
         + (FORMULA_RULE if formula else "")
         + (FEATURE_CHECKLIST_RULE if checklist else "") + REFINE_RULES
@@ -2345,7 +2355,7 @@ def refine_application(model, requirements, output, arc_dir, console):
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements)),
+                _competition_pack(requirements), _competition_pack(requirements)),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
@@ -2420,7 +2430,8 @@ def _gap_audit(model, requirements, output, console):
     try:
         answer = model.generate_json(
             _instructions({}, _shared_state(requirements),
-                _formula_pack(requirements), _rules_v2(requirements)) + AUDIT_SUFFIX,
+                _formula_pack(requirements), _rules_v2(requirements),
+                _competition_pack(requirements)) + AUDIT_SUFFIX,
             payload, temperature=0.0, reasoning="low")
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Gap audit unavailable", str(error)[:400])
@@ -2516,7 +2527,8 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
     try:
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements),
-                _formula_pack(requirements), _rules_v2(requirements)) + SEED_REPAIR_SUFFIX,
+                _formula_pack(requirements), _rules_v2(requirements),
+                _competition_pack(requirements)) + SEED_REPAIR_SUFFIX,
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,
