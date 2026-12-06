@@ -707,6 +707,27 @@ def _page_heading_counts(files):
     return counts
 
 
+_TABLE_GRID = re.compile("<table[^>]*role=" + "['" + chr(34) + "]grid", re.S)
+_INPUT_CELL = re.compile("<input[^>]*role=" + "['" + chr(34) + "]gridcell", re.S)
+
+
+def _duplicate_cell_roles(files):
+    """Cells exposed twice by native table semantics plus an explicit role.
+
+    Measured 2026-12-06: a Sheet build rendered `<table role="grid">` whose td
+    was implicitly a gridcell, and also put role="gridcell" and aria-label on
+    the inner input. Playwright resolves both for the same name and every
+    strict-mode click fails (that run scored 1/100).
+    """
+    hits = []
+    for path, text in files.items():
+        if not path.endswith((".tsx", ".jsx")):
+            continue
+        if _TABLE_GRID.search(text) and _INPUT_CELL.search(text):
+            hits.append(path)
+    return hits
+
+
 def _static_findings(files, limit=8):
     """Defects a reader can see without running anything.
 
@@ -735,6 +756,10 @@ def _static_findings(files, limit=8):
     # so only component-level duplicates are worth reporting here.
     for label, paths in _duplicate_controls(files, roots=("frontend/src/components/",)).items():
         findings.append(f"control {label!r} is rendered by " + ", ".join(sorted(paths)))
+    for path in _duplicate_cell_roles(files):
+        findings.append(f"{path} renders gridcell inputs inside a <table role='grid'>; "
+            "each cell is exposed twice with the same name, so remove role from the "
+            "input and put aria-label on its td")
     return findings[:limit]
 
 

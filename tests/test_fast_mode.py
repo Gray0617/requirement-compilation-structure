@@ -28,7 +28,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
-    _shared_state, _formula_pack, _rules_v2,
+    _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -304,6 +304,21 @@ class FormulaRuleTrigger(unittest.TestCase):
             "Users ask questions and add answers; a user's reputation is computed."))
         self.assertFalse(_formula_pack("Create a repository and open an issue."))
         self.assertFalse(_formula_pack(""))
+
+
+class DuplicateCellRoles(unittest.TestCase):
+    BAD = ("<table role='grid'><tbody><tr><td>"
+        "<input role='gridcell' aria-label={address} /></td></tr></tbody></table>")
+    GOOD = ("<div role='grid'><div role='gridcell' aria-label='A1' /></div>")
+
+    def test_native_table_cells_with_an_extra_role_are_reported(self):
+        self.assertEqual(_duplicate_cell_roles({"frontend/src/pages/Worksheet.tsx": self.BAD}),
+            ["frontend/src/pages/Worksheet.tsx"])
+        self.assertEqual(_duplicate_cell_roles({"frontend/src/pages/Worksheet.tsx": self.GOOD}), [])
+
+    def test_the_finding_names_the_fix(self):
+        findings = _static_findings({"frontend/src/pages/Worksheet.tsx": self.BAD})
+        self.assertTrue(any("exposed twice" in f and "aria-label on its td" in f for f in findings))
 
 
 class RulesV2Gate(unittest.TestCase):
