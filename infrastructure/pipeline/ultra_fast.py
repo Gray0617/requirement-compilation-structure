@@ -2082,7 +2082,7 @@ def role_contracts_enabled() -> bool:
 
 
 SHARED_STATE_PHRASES = ("browser context", "independent browser",
-    "browser session", "fresh browser", "fresh session", "new browser")
+    "browser session")
 
 
 def _shared_state(requirements):

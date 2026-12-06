@@ -277,10 +277,12 @@ class SharedStateTrigger(unittest.TestCase):
             "The workbook remains visible in the same or a later browser session."))
         self.assertTrue(_shared_state(
             "The visitor starts in a fresh unauthenticated browser session."))
-        self.assertTrue(_shared_state("A fresh browser opens the workspace."))
         self.assertTrue(_shared_state("two independent browser contexts"))
 
-    def test_a_plain_browser_mention_does_not_trigger(self):
+    def test_a_bare_fresh_browser_mention_does_not_trigger(self):
+        # 12306/bookstack/keep only say "fresh browser"; v52 without the rule
+        # scored 128/142 and 86/142 while v54/v55 with it scored 47-97.
+        self.assertFalse(_shared_state("A fresh browser opens the workspace."))
         self.assertFalse(_shared_state("Open the page in a web browser."))
         self.assertFalse(_shared_state(""))
 
