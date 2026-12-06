@@ -28,7 +28,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _plan_skeleton, _compile_single,
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
-    _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles,
+    _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -304,6 +304,30 @@ class FormulaRuleTrigger(unittest.TestCase):
             "Users ask questions and add answers; a user's reputation is computed."))
         self.assertFalse(_formula_pack("Create a repository and open an issue."))
         self.assertFalse(_formula_pack(""))
+
+
+class FeatureChecklist(unittest.TestCase):
+    SHEET = """name: Root
+children:
+  - name: Module
+    children:
+      - name: Group
+        children:
+          - name: Feature A
+          - name: Feature B
+          - name: Feature C
+          - name: Feature D
+          - name: Feature E
+          - name: Feature F
+          - name: Feature G
+          - name: Feature H
+"""
+
+    def test_the_deepest_feature_level_is_chosen(self):
+        self.assertEqual(_feature_checklist(self.SHEET), [f"Feature {c}" for c in "ABCDEFGH"])
+
+    def test_a_tree_without_a_feature_level_returns_nothing(self):
+        self.assertEqual(_feature_checklist("name: Root\nchildren:\n  - name: Only\n"), [])
 
 
 class DuplicateCellRoles(unittest.TestCase):

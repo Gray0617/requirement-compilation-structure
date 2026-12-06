@@ -346,6 +346,14 @@ SHARED_STATE_RULE = """
   network round trip between keystrokes.
 """
 
+FEATURE_CHECKLIST_RULE = """
+- feature_checklist lists the feature-level requirements (Sheet: 24 names).
+  Treat every name as a deliverable: it needs its page or section, its stated
+  controls, and its persistence. Implementing some features while skipping
+  others is the largest source of lost tests; a feature with no page/controls
+  must be added in this pass.
+"""
+
 FORMULA_RULE = """
 - When the requirement defines formulas, expressions or computed cells, import the
   compiler-owned evaluator: `import { evaluateExpression, isFormula } from
@@ -2132,6 +2140,37 @@ def _shared_state(requirements):
 FORMULA_PHRASES = ("spreadsheet", "workbook", "worksheet", "formula bar")
 
 
+def _feature_checklist(requirements, low=8, high=60):
+    """Names of the feature-level nodes, for the refine audit.
+
+    Sheet scores track implemented features almost exactly (2 features -> 6,
+    4 -> 36, 5 -> 43, 6 -> 52 out of 100). Pack trees differ: Sheet and GitHub
+    keep names at depth 3, SO/PS/Ctrip at depth 2, 12306 spans four levels. Take
+    the deepest level whose size looks like a feature list, so the audit gets
+    24 names for Sheet and 52 for SO instead of a module summary.
+    """
+    try:
+        tree = yaml.safe_load(requirements) or {}
+    except (yaml.YAMLError, TypeError):
+        return []
+    levels = {}
+
+    def walk(node, level):
+        if not isinstance(node, dict):
+            return
+        if node.get("name"):
+            levels.setdefault(level, []).append(str(node["name"]).strip()[:120])
+        for child in node.get("children") or []:
+            walk(child, level + 1)
+
+    walk(tree, 0)
+    for level in sorted(levels, reverse=True):
+        names = levels[level]
+        if low <= len(names) <= high:
+            return names
+    return []
+
+
 def _formula_pack(requirements):
     """True only for packs that actually ask for spreadsheet formulas.
 
@@ -2176,13 +2215,14 @@ def _instructions(contracts, shared=False, formula=False, v2=None):
         + (FORMULA_RULE if formula else ""))
 
 
-def _refine_prompt(contracts, shared=False, formula=False, v2=None):
+def _refine_prompt(contracts, shared=False, formula=False, v2=None, checklist=False):
     if v2 is None:
         v2 = _flag("ULTRA_FAST_RULES_V2")
     return (INSTRUCTIONS + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_RULE if shared else "")
-        + (FORMULA_RULE if formula else "") + REFINE_RULES
+        + (FORMULA_RULE if formula else "")
+        + (FEATURE_CHECKLIST_RULE if checklist else "") + REFINE_RULES
         + (ROLE_CONTRACT_REFINE_RULE if contracts else ""))
 
 
@@ -2290,6 +2330,8 @@ def refine_application(model, requirements, output, arc_dir, console):
         "known_issues": before,
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
+        "feature_checklist": (_feature_checklist(requirements)
+            if _competition_pack(requirements) else []),
         "seed_accounts": _seed_accounts(requirements),
         "role_contracts": contracts})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
@@ -2298,7 +2340,8 @@ def refine_application(model, requirements, output, arc_dir, console):
     try:
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements),
-                _formula_pack(requirements), _rules_v2(requirements)),
+                _formula_pack(requirements), _rules_v2(requirements),
+                _competition_pack(requirements)),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
