@@ -29,7 +29,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
-    _feature_gaps, _feature_gaps_from_sources,
+    _feature_gaps, _feature_gaps_from_sources, _duplicate_aria_names,
+    _status_label_only, _case_mismatch,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -391,6 +392,41 @@ children:
         gaps = _feature_gaps_from_sources(self.TREE,
             {"a.tsx": "Widget panel and Filter Region are both rendered"})
         self.assertEqual(gaps, [])
+
+
+class TextAudits(unittest.TestCase):
+    def test_a_button_and_a_field_sharing_a_name_are_reported(self):
+        text = ("<button aria-label='Reply'>x</button>"
+            "<label>Reply</label><input placeholder='Reply' />")
+        hits = _duplicate_aria_names({"frontend/src/Comments.tsx": text})
+        self.assertEqual([(path, label) for path, label, _ in hits],
+            [("frontend/src/Comments.tsx", "Reply")])
+
+    def test_one_field_with_label_and_placeholder_is_not_a_collision(self):
+        text = "<label>Email</label><input placeholder='Email' />"
+        self.assertEqual(_duplicate_aria_names({"a.tsx": text}), [])
+
+    def test_a_status_repeating_its_label_is_reported(self):
+        text = "<p role=\"status\" aria-label='Profile update'>Profile update</p>"
+        self.assertEqual(_status_label_only({"a.tsx": text}), [("a.tsx", "Profile update")])
+        self.assertEqual(_status_label_only({"a.tsx":
+            "<p role=\"status\" aria-label='Profile update'>Your information has been updated</p>"}), [])
+
+    def test_a_wrong_case_literal_is_reported(self):
+        requirements = """name: Root
+children:
+  - name: Group
+    children:
+      - name: Item
+        description: {text: 'A product with "cotton" composition and "Hummingbird" brand.'}
+"""
+        self.assertIn("cotton", _case_mismatch({"a.tsx": "Cotton"}, requirements))
+        self.assertEqual(_case_mismatch({"a.tsx": "cotton"}, requirements), [])
+
+    def test_static_findings_carry_the_audits(self):
+        findings = _static_findings({"frontend/src/Comments.tsx":
+            "<button aria-label='Reply'>x</button><input placeholder='Reply' />"})
+        self.assertTrue(any("Reply" in finding for finding in findings))
 
 
 class DuplicateCellRoles(unittest.TestCase):

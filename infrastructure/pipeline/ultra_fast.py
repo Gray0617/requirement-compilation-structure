@@ -736,7 +736,89 @@ def _duplicate_cell_roles(files):
     return hits
 
 
-def _static_findings(files, limit=8):
+_QUOTES = "'" + chr(34)
+_Q = "[" + _QUOTES + "]"
+_TAG_NAME = re.compile("<([A-Za-z][A-Za-z0-9_-]*)[^>]*?aria-label=" + _Q + "([^" + _QUOTES + "]*?)" + _Q, re.S)
+_STATUS_ONLY = re.compile("<([A-Za-z][A-Za-z0-9_-]*)[^>]*?role=" + _Q + "status" + _Q + "[^>]*?aria-label=" + _Q + "([^" + _QUOTES + "]*?)" + _Q + "[^>]*>([^<{]*?)<", re.S)
+def _case_mismatch(files, requirements, limit=6):
+    """Quoted literals whose only occurrence in the sources has the wrong case."""
+    text = " ".join(files.values())
+    lower = text.lower()
+    literals = set()
+    for raw in _QUOTED.findall(requirements or ""):
+        literal = " ".join(raw.split()).strip()
+        if len(literal) < 3 or not any(char.isalpha() for char in literal):
+            continue
+        if any(char in literal for char in "{}<>/`_") or "(role=" in literal:
+            continue
+        literals.add(literal)
+    found = []
+    for literal in sorted(literals):
+        if literal in text:
+            continue
+        if literal.lower() in lower:
+            found.append(literal)
+        if len(found) >= limit:
+            break
+    return found
+
+
+def _status_label_only(files, limit=4):
+    """Status elements whose visible text repeats only their aria-label."""
+    hits = []
+    for path, text in files.items():
+        for match in _STATUS_ONLY.finditer(text):
+            label = match.group(2).strip()
+            body = match.group(3).strip()
+            if label and body and body.lower() == label.lower():
+                hits.append((path, label))
+                if len(hits) >= limit:
+                    return hits
+    return hits
+
+
+_LABEL_TEXT = re.compile(
+    "<label[^>]*>([^<{]{1,60})</label>", re.S)
+_PLACEHOLDER = re.compile("placeholder=" + _Q + "([^" + _QUOTES + "]{1,60})" + _Q, re.S)
+
+
+def _duplicate_aria_names(files, limit=6):
+    """One accessible name carried by two different elements in a single file.
+
+    A button aria-label="Reply" next to a field labelled "Reply" resolves to
+    two elements and every Reply lookup fails (measured on StackOverflow
+    REQ-5.8). Field labels and placeholders participate in the collision.
+    """
+    hits = []
+    for path, text in files.items():
+        if not path.endswith((".tsx", ".jsx")):
+            continue
+        names = {}
+        for match in _TAG_NAME.finditer(text):
+            label = match.group(2).strip()
+            if label and not label.startswith("{"):
+                names.setdefault(label, set()).add(match.group(1).lower())
+        for match in _LABEL_TEXT.finditer(text):
+            label = match.group(1).strip()
+            if label:
+                names.setdefault(label, set()).add("label")
+        for match in _PLACEHOLDER.finditer(text):
+            label = match.group(1).strip()
+            if label:
+                names.setdefault(label, set()).add("placeholder")
+        fields = {"input", "textarea", "select", "label", "placeholder"}
+        for label, tags in sorted(names.items()):
+            nonfields = tags - fields
+            # A label and a placeholder on the same field carry one name; only a
+            # second, non-field element makes a lookup ambiguous.
+            if nonfields and len(tags) > 1:
+                hits.append((path, label, "/".join(sorted(tags))))
+                if len(hits) >= limit:
+                    return hits
+    return hits
+
+
+def _static_findings(files, requirements=None, limit=8):
     """Defects a reader can see without running anything.
 
     Measured 2026-11-25: a Ctrip build had four personal-centre pages and three
@@ -768,6 +850,16 @@ def _static_findings(files, limit=8):
         findings.append(f"{path} renders gridcell inputs inside a <table role='grid'>; "
             "each cell is exposed twice with the same name, so remove role from the "
             "input and put aria-label on its td")
+    for path, label, tags in _duplicate_aria_names(files):
+        findings.append(f"{path} gives the name {label!r} to both {tags}; "
+            "one lookup resolves to two elements, so give one of them a distinct name")
+    for path, label in _status_label_only(files):
+        findings.append(f"{path} renders status {label!r} with no feedback sentence; "
+            "the requirement's message must be the visible text")
+    if requirements:
+        for token in _case_mismatch(files, requirements):
+            findings.append(f"the requirement asks for {token!r} but the sources only "
+                "contain a different capitalization; copy the quoted string exactly")
     return findings[:limit]
 
 
@@ -1752,7 +1844,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         completed.append(leaf_ids)
         # Carry source-visible defects into the next part instead of paying for a
         # repair call or discovering them only when the hidden suite runs.
-        known_issues = _static_findings(all_files)
+        known_issues = _static_findings(all_files, requirements)
         if known_issues:
             console.show(f"Ultra-fast | Part {part}/{total} static findings",
                 "\n".join(known_issues))
@@ -1784,7 +1876,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         f"splits {stability['splits']}, rewrites {stability['shell_rewrites']}, "
         f"first part {stability['first_part_files']} files")
     report = _chunk_report(completed, failed, skipped, total, aborted, all_files,
-        stability)
+        stability, requirements)
     # Advisory for now: the role probe still mixes in legitimate repeats of one
     # name on several screens, so it is reported and not yet sent to the model.
     if _flag("ULTRA_FAST_PROBES"):
@@ -1794,7 +1886,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     return report
 
 
-def _chunk_report(completed, failed, skipped, total, aborted, files, stability=None):
+def _chunk_report(completed, failed, skipped, total, aborted, files, stability=None,
+        requirements=None):
     """A building application is not a complete one.
 
     The time or attempt budget can stop the queue early; unfinished groups must
@@ -1807,7 +1900,7 @@ def _chunk_report(completed, failed, skipped, total, aborted, files, stability=N
         "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
         "files": sorted(files), "duplicate_pages": _duplicate_pages(files),
         "duplicate_controls": _duplicate_controls(files),
-        "static_findings": _static_findings(files),
+        "static_findings": _static_findings(files, requirements),
         "stability": stability or {}}
 
 
@@ -2333,7 +2426,7 @@ def refine_application(model, requirements, output, arc_dir, console):
       SO (32/66), so findings stay advisory (see docs/SELF-TESTS-FEASIBILITY.md).
     """
     existing = _source_files(output)
-    before = _static_findings(existing)
+    before = _static_findings(existing, requirements)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
@@ -2392,7 +2485,7 @@ def refine_application(model, requirements, output, arc_dir, console):
             f"{coverage['gained']}:\n" + "\n".join(coverage["lost_samples"]))
         return {"status": "REVERTED", "reason": "requirement coverage regressed",
             "coverage": coverage}
-    introduced = _new_findings(before, _static_findings(merged))
+    introduced = _new_findings(before, _static_findings(merged, requirements))
     # Off by default: a single duplicate heading reverted a 12-file refine on SO
     # (32/66), and the same rule reverted another 14-file pass (16/66), while
     # kept refines scored 53-57. Static findings cannot tell whether a pass made
