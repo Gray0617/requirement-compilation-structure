@@ -2406,9 +2406,11 @@ def refine_application(model, requirements, output, arc_dir, console):
             "new_findings": introduced[:8]}
     feature_fill = None
     if _flag("ULTRA_FAST_FEATURE_FILL", "1") and _competition_pack(requirements):
-        gaps = _feature_gaps(model, requirements, merged)
+        gaps = _feature_gaps_from_sources(requirements, merged)
+        console.show("Ultra-fast | Feature audit",
+            f"{len(gaps)} features missing quoted controls"
+            + (": " + ", ".join(gap["feature"] for gap in gaps[:8]) if gaps else ""))
         if gaps:
-            console.show("Ultra-fast | Feature gaps", ", ".join(gaps[:8]))
             fill = _fill_features(model, requirements, output, merged, gaps, console)
             feature_fill = {"status": fill.get("status"), "gaps": gaps,
                 "files": fill.get("files", [])}
@@ -2433,10 +2435,89 @@ is present."""
 
 FEATURE_FILL_SUFFIX = """
 
-FEATURE FILL: The audit found the features listed in missing_features absent.
-Implement each of them in this response and return complete contents of every
-file you change or add. Preserve all existing routes, controls and behaviour;
-do not remove, rename or restructure anything that already works."""
+FEATURE FILL: missing_features lists features whose quoted controls or messages
+do not appear in existing_files. Each entry gives the feature name and the
+missing literals. Implement every missing item in this response (the exact
+control, dialog, menu command or message text), and return complete contents of
+every file you change or add. Preserve all existing routes, controls and
+behaviour; do not remove, rename or restructure anything that already works."""
+
+
+_QUOTED = re.compile('"([^"]{3,60})"')
+_TEXTY = re.compile("[A-Za-z][A-Za-z0-9 /&:,.() -]{2,}")
+
+
+def _feature_evidence(requirements, depth=3, limit=40):
+    """(feature name, its requirement text) pairs for the deepest feature level."""
+    try:
+        tree = yaml.safe_load(requirements) or {}
+    except (yaml.YAMLError, TypeError):
+        return []
+    levels = {}
+
+    def text_of(node):
+        parts = []
+        for key in ("description", "scenarios", "steps"):
+            value = node.get(key)
+            if isinstance(value, dict):
+                value = value.get("text") or ""
+            if isinstance(value, list):
+                value = " ".join(str(v) for v in value)
+            if isinstance(value, str):
+                parts.append(value)
+        return " ".join(parts)
+
+    def walk(node, level, trail, pending):
+        if not isinstance(node, dict):
+            return
+        name = node.get("name")
+        if name:
+            pending = {"name": str(name), "text": text_of(node)}
+            levels.setdefault(level, []).append(pending)
+        for child in node.get("children") or []:
+            walk(child, level + 1, trail, pending)
+
+    root = {"name": "root", "children": list(tree.get("children") or [])}
+    walk(tree, 0, [], None)
+    for level in sorted(levels, reverse=True):
+        items = levels[level]
+        if 8 <= len(items) <= 40:
+            return [(item["name"], item["text"]) for item in items]
+    return []
+
+
+def _feature_literals(text, limit=12):
+    seen, out = set(), []
+    for literal in _QUOTED.findall(text or ""):
+        literal = literal.strip()
+        if len(literal) < 3 or literal.lower() in seen:
+            continue
+        if not _TEXTY.fullmatch(literal):
+            continue
+        seen.add(literal.lower())
+        out.append(literal)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _feature_gaps_from_sources(requirements, files, limit=8):
+    """Features whose quoted controls or messages are absent from the sources.
+
+    The model audit overclaimed completeness on v63: every domain had some
+    control, so it reported no gaps while 4/24 features passed. Quoted literals
+    from each feature's own requirement text give an objective test.
+    """
+    sources = " ".join(files.values()).lower()
+    gaps = []
+    for name, text in _feature_evidence(requirements):
+        missing = [literal for literal in _feature_literals(text)
+            if literal.lower() not in sources]
+        if missing:
+            gaps.append({"feature": name, "missing": missing[:8]})
+        if len(gaps) >= limit:
+            break
+    return gaps
 
 
 def _feature_gaps(model, requirements, files, limit=8):

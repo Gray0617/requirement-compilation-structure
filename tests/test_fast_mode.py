@@ -29,7 +29,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
-    _feature_gaps,
+    _feature_gaps, _feature_gaps_from_sources,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -361,6 +361,36 @@ children:
         model = Mock()
         self.assertEqual(_feature_gaps(model, "name: Root", {}), [])
         model.generate_json.assert_not_called()
+
+
+class FeatureLiteralGaps(unittest.TestCase):
+    TREE = """name: Root
+children:
+  - name: Module
+    children:
+      - name: Group
+        children:
+          - name: Feature A
+            description: {text: 'The page provides "Widget panel" per requirement.'}
+          - name: Feature B
+            description: {text: 'The page provides "Filter Region".'}
+          - name: Feature C
+          - name: Feature D
+          - name: Feature E
+          - name: Feature F
+          - name: Feature G
+          - name: Feature H
+"""
+
+    def test_missing_quoted_controls_name_the_feature(self):
+        gaps = _feature_gaps_from_sources(self.TREE, {"a.tsx": "Filter Region exists"})
+        self.assertEqual([gap["feature"] for gap in gaps], ["Feature A"])
+        self.assertEqual(gaps[0]["missing"], ["Widget panel"])
+
+    def test_every_control_present_means_no_gaps(self):
+        gaps = _feature_gaps_from_sources(self.TREE,
+            {"a.tsx": "Widget panel and Filter Region are both rendered"})
+        self.assertEqual(gaps, [])
 
 
 class DuplicateCellRoles(unittest.TestCase):
