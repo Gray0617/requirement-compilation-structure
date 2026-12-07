@@ -2405,7 +2405,7 @@ def refine_application(model, requirements, output, arc_dir, console):
         return {"status": "REVERTED", "reason": "static findings worsened",
             "new_findings": introduced[:8]}
     feature_fill = None
-    if _flag("ULTRA_FAST_FEATURE_FILL", "1") and _competition_pack(requirements):
+    if _flag("ULTRA_FAST_FEATURE_FILL", "0") and _competition_pack(requirements):
         gaps = _feature_gaps_from_sources(requirements, merged)
         console.show("Ultra-fast | Feature audit",
             f"{len(gaps)} features missing quoted controls"
