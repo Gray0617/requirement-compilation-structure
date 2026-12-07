@@ -25,7 +25,7 @@ from infrastructure.utils.presentation.console import DemoConsole
 
 
 RULES_V2 = """- A named region contains exactly the content the requirement assigns to it,
-  and tests scope every lookup to that element. (a) Every control the
+  and scope-limited lookups must find its content inside that element. (a) Every control the
   requirement says the region displays must be a descendant of it: a "Question
   feed"(role=region) that displays "Ask Question", Newest/Active ordering and
   the question summaries must render those inside the single section carrying
@@ -42,7 +42,7 @@ RULES_V2 = """- A named region contains exactly the content the requirement assi
   tag, a question or post title, a user name, a category, a named section entry
   or a pagination step ("Next page") that the application can open must be an
   <a href> (preferred) or a <button> whose accessible name is exactly that name;
-  tests match button-or-link and fail when the name exists only as a text node.
+  either a link or a button with that exact name is acceptable; plain text is not.
   Plain text is correct only for values that have no destination of their own.
   Repeated names inside separate records are expected and allowed; keep such
   controls scoped to their record.
@@ -59,14 +59,13 @@ RULES_V2 = """- A named region contains exactly the content the requirement assi
   The same holds one level down: existing_controls lists the labelled fields
   each page/component already renders. If a control such as "Contact mobile"
   already exists on a screen, extend that component; never add a second control
-  with the same label, because the two render together and every
-  getByLabel(...).fill() becomes a strict-mode violation before any assertion
-  runs.
+  with the same label, because the two render together and any lookup by that label becomes
+  ambiguous before a check can run.
 - A control that opens a detail view or a dialog from inside a list or record
   (for example "View details" on an order row) is a <button> unless the
-  requirement states another role. Tests look it up with getByRole('button');
-  rendering it as an <a> leaves the click waiting for an element that never
-  appears, and the test dies at its timeout with no locator in the error.
+  requirement states another role. It must expose the button role; rendering it
+  as an <a> leaves the click waiting for an element that never appears, and the
+  interaction ends in a timeout.
   Reserve <a> for navigation entries and menu links the requirement names."""
 
 
@@ -99,46 +98,46 @@ This is a self-contained web application. Follow these rules:
   the same message. When the requirement gives a separate status name, render
   the required feedback sentence (for example "Your information has been
   updated") as the element's visible text; never render only the label as the
-  text. Tests locate the status by role and name and then assert its text.
+  text. The status must be findable by role and name, and its visible text is the
+feedback users read.
 - When a status message offers an action (for example "Note archived" with
   "Undo"), render the message and the action button as descendants of ONE element
   with role="status" and the exact aria-label. Do not put the status role on a
-  text-only span and render the action as a sibling; tests scope the action lookup
-  to the status element.
+  text-only span and render the action as a sibling; the action must be a descendant of the status element
+  so it is found in that scope.
 - Use the exact role the requirement states. Do not substitute link for button,
   button for link, navigation for a labelled sidebar, or a generic div for a
   dialog/region/status.
 - When the requirement lists the logo, cart, sign-in or search among the ways a
   visitor navigates (for example "Users navigate through 'Logo', 'CLOTHES',
   'Sign in' and 'Cart'"), render those controls as descendants of the named
-  navigation region, not beside it in a separate header row. Hidden tests scope
-  them to the navigation (nav >> link "Logo"), so a logo outside the nav is not
-  found even though it is visible.
+  navigation region, not beside it in a separate header row. Those controls must be descendants of the named
+  navigation; a logo outside the nav is not in that scope even though it is
+  visible.
 - When a requirement names an ARIA widget by role (a grid whose cells are
   gridcell, a tablist with tab panels, a menu with menuitem entries, a tree or a
   listbox), put those exact role attributes on the elements and give the
   container and each cell the accessible name the requirement states (for
   example "Worksheet grid" on the grid and the cell coordinate "B3" on each
-  gridcell). A plain <table> or <div> without the declared roles and names makes
-  every scoped lookup in the hidden suite fail even when the visuals match.
+  gridcell). A plain <table> or <div> without the declared roles and names fails a
+  scope-limited lookup even when the visuals match.
 - Header/account menus: every menu entry that navigates to a page (for example
   "Personal center", "Orders") must be a link rendered as <a href="...">
-  (role=link) inside a container with role="menu". Tests open these destinations
-  with getByRole('link', { name }); a <button> or role="menuitem" element does
-  not match. Render only non-navigating commands (for example "Log out") as
+  (role=link) inside a container with role="menu". Navigation entries must be links with that exact
+  name; a button or a menuitem does not match that role. Render only non-navigating commands (for example "Log out") as
   buttons.
 - Account menus must also open on hover (mouseenter) and stay open while the
-  pointer is inside, because tests hover the account control and then click a
-  menu item. Non-navigating menu commands such as "Log out" must carry
-  role="menuitem" so getByRole('menuitem', { name: 'Log out' }) matches.
+  pointer is inside, because the menu is opened by hovering the account control before an item is
+  chosen. Non-navigating menu commands such as "Log out" must carry
+  role="menuitem" so the command is exposed as a menuitem.
   The trigger's click handler must OPEN the menu (setOpen(true)), never toggle
   it: a click after mouseenter would otherwise close the menu the hover just
   opened and every menu item becomes invisible. Close only on outside click,
   Escape or a menu action.
 - Never render two controls with the same accessible name anywhere in the
-  header/navigation. Tests locate actions with button().or(link()), so a text
-  link "More services" next to an icon button aria-label="More services"
-  resolves to two elements and every click fails in strict mode. Keep exactly
+  header/navigation. A control is looked up as either a button or a link, so a text link
+  "More services" next to an icon button aria-label="More services" makes every
+  click ambiguous. Keep exactly
   one visible control per name; put the icon inside that single link/button or
   give it a distinct name such as "Open service menu".
 - Every business record the requirement names "Record <identity>" (orders,
@@ -168,8 +167,7 @@ This is a self-contained web application. Follow these rules:
   Departure date, "Update results") rendered at all times. When the edited
   criteria match nothing, render the empty state inside the results region
   (for example "No flights found" plus "Modify search") instead of unmounting
-  or hiding the form; tests edit the route criteria first and then click
-  "Update results".
+  or hiding the form; the criteria are edited before "Update results" is clicked.
 - The requirement may contain several seed prerequisite blocks (for example
   more than one "published booking inventory" list). Merge all of them: keep
   every listed record, including a second entry for the same flight or entity
@@ -183,13 +181,13 @@ This is a self-contained web application. Follow these rules:
   expose named Unit price and Subtotal amounts"), render each such value as its
   own element with role="region" and aria-label equal to the exact name,
   containing the amount as visible text. A <dt>, <span> or plain paragraph
-  label does not satisfy getByRole('region', { name }). Apply this everywhere
+  label does not expose that named region. Apply this everywhere
   the value appears: cart summary, cart rows, quick-view dialogs, order-history
   rows and product pages (Unit price, Subtotal, Sale price, Shipping, Discount,
   Total).
 - Deleting an item must take effect on that Delete click: the item disappears
   and the list with its create action returns. If a confirmation is required,
-  use the browser's native window.confirm (tests accept it) -- unless the
+  use the browser's native confirmation prompt -- unless the
   requirement explicitly names a confirmation dialog and its buttons, in which
   case render that dialog with those exact button names.
 - Copy fixture strings exactly, including capitalization and punctuation:
@@ -203,16 +201,15 @@ This is a self-contained web application. Follow these rules:
   treat the number as an array or replace it with an array later, or records
   render twice and counts break.
 - Never give a region or other aria-label container the same accessible name as
-  a form field label on the same page. getByLabel matches named regions as well
-  as fields, so a region "Your Answer" plus a field labelled "Your Answer"
-  resolves to two elements and every fill fails in strict mode. Name the
+  a form field label on the same page. a labelled region and a field share the accessible name,
+  so a region "Your Answer" plus a field labelled "Your Answer" is ambiguous. Name the
   container differently (for example "Answer form").
 - When a dialog or sub-view reuses a label that also names a region (for
   example a "Login password" region on Account security and a "Login password"
   field inside the Verify identity dialog), render the dialog view INSTEAD of
   the page content: unmount the region while the dialog is open. CSS hiding,
-  display:none, aria-hidden or inert do not help, because getByLabel matches
-  labelled regions as well as form fields and resolves to both elements.
+  display:none, aria-hidden or inert do not help, because both the region and the field
+  carry that label.
 - Navigation entries named as click targets in scenarios must be visible and
   clickable in the stated order. If a scenario says "Open More services and
   follow Reimbursement vouchers" right after signing in, a "More services"
@@ -224,9 +221,9 @@ This is a self-contained web application. Follow these rules:
   inside "Personal center menu"), keep the child links inside that navigation
   landmark after the parent navigation, for example on the Information
   management page itself. Do not move them to a separate navigation with a
-  different aria-label, because tests scope the second click to the original
-  navigation.
-- Tests match visible text with exact strings. Render every value, message and
+  different aria-label, because the second entry must remain inside the original
+  navigation scope.
+- Visible text is compared exactly. Render every value, message and
   label the requirement quotes as the complete text of a single element, with
   no prefix, suffix or extra punctuation: write <p>JD5162</p>,
   <p>Pending payment</p> and <p>Changes allowed before departure</p>, not
@@ -246,7 +243,7 @@ This is a self-contained web application. Follow these rules:
 - Keep each role+accessible-name pair unique on a page unless the requirement
   explicitly repeats it in a list, table or item row. In particular, do not repeat
   a navigation link/button in the page body or breadcrumb with the same name:
-  tests locate controls by role and exact name and fail on two matches. Give the
+  a control is located by role and exact name, so two matches make it ambiguous. Give the
   extra element a distinguishing accessible name or render it as non-interactive
   text.
 - Every page must contain a heading whose accessible name is the page's exact
@@ -258,7 +255,7 @@ This is a self-contained web application. Follow these rules:
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
   identity in two rows, and never move the identity into a row-spanning or
-  header cell. Tests read the identity from the cells of the record's own row.
+  header cell. The identity must be in the cells of the record's own row.
 - seed_accounts may be supplied. Initialize every account on first load with every
   supplied field exactly (email, username, password, display_name, reputation,
   verified, passport, mobile, gender, passenger_type). Never rename, merge or omit
@@ -271,8 +268,8 @@ This is a self-contained web application. Follow these rules:
 - The global searchbox belongs inside the same banner element that renders the
   logo, the account control and the main navigation. Render it as a descendant
   of that <header>/role="banner" element, never as a sibling of it, and never
-  render a second search control outside it. Tests query the banner's
-  descendants by role and name. Never hide a control with display:none to
+  render a second search control outside it. The banner's descendants are queried by
+  role and name. Never hide a control with display:none to
   remove a duplicate: remove the duplicate instead.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
@@ -292,7 +289,7 @@ Pay particular attention to these cross-cutting rules:
 - required_placeholders lists every control the requirement explicitly annotates
   as a textbox or searchbox. Set the HTML placeholder attribute to that exact
   text for the corresponding control, even when it also has a visible label.
-  Tests may locate these controls by placeholder instead of by accessible name.
+  These controls may be located by placeholder as well as by accessible name.
 - A required region or section must remain visible when it is empty: render a
   visible empty-state message inside it. An empty container has no layout box and
   is treated as hidden by automated checks.
