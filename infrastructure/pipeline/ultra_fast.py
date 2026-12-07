@@ -2404,7 +2404,96 @@ def refine_application(model, requirements, output, arc_dir, console):
             "It introduced static defects the base did not have:\n" + "\n".join(introduced[:8]))
         return {"status": "REVERTED", "reason": "static findings worsened",
             "new_findings": introduced[:8]}
-    return {"status": "GREEN", "changed": sorted(files), "coverage": coverage}
+    feature_fill = None
+    if _flag("ULTRA_FAST_FEATURE_FILL", "1") and _competition_pack(requirements):
+        gaps = _feature_gaps(model, requirements, merged)
+        if gaps:
+            console.show("Ultra-fast | Feature gaps", ", ".join(gaps[:8]))
+            fill = _fill_features(model, requirements, output, merged, gaps, console)
+            feature_fill = {"status": fill.get("status"), "gaps": gaps,
+                "files": fill.get("files", [])}
+            if fill.get("status") == "FILLED":
+                merged = {**merged, **{path: (output / path).read_text(encoding="utf-8")
+                    for path in fill.get("files", []) if (output / path).is_file()}}
+        else:
+            feature_fill = {"status": "COMPLETE"}
+    result = {"status": "GREEN", "changed": sorted(files), "coverage": coverage}
+    if feature_fill:
+        result["feature_fill"] = feature_fill
+    return result
+
+
+FEATURE_AUDIT_PROMPT = """Audit the application against feature_checklist.
+Return exactly one JSON object:
+{"missing": [{"feature": "<name copied from feature_checklist>", "why": "<short>"}]}
+Include a feature only when no page, section, control, dialog or handler
+implements it at all. A partial implementation still counts as present; this
+audit is about missing deliverables. Return {"missing": []} when every feature
+is present."""
+
+FEATURE_FILL_SUFFIX = """
+
+FEATURE FILL: The audit found the features listed in missing_features absent.
+Implement each of them in this response and return complete contents of every
+file you change or add. Preserve all existing routes, controls and behaviour;
+do not remove, rename or restructure anything that already works."""
+
+
+def _feature_gaps(model, requirements, files, limit=8):
+    """Feature names from the checklist that the audit says are missing."""
+    checklist = _feature_checklist(requirements)
+    if not checklist:
+        return []
+    payload = _payload({"requirements_yaml": requirements,
+        "feature_checklist": checklist, "existing_files": files})
+    try:
+        response = model.generate_json(FEATURE_AUDIT_PROMPT, payload, temperature=0.0)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    items = response.get("missing") if isinstance(response, dict) else None
+    known = {name.lower() for name in checklist}
+    gaps = []
+    for item in items or []:
+        name = item.get("feature") if isinstance(item, dict) else item
+        if isinstance(name, str) and name.strip() and name.strip().lower() in known:
+            gaps.append(name.strip()[:140])
+    return gaps[:limit]
+
+
+def _fill_features(model, requirements, output, files, gaps, console):
+    """One targeted call for the audited gaps; keep the base on failure."""
+    contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
+    payload = _payload({"requirements_yaml": requirements, "existing_files": files,
+        "missing_features": gaps, "file_contract": _contract(),
+        "existing_pages": _page_headings(files),
+        "existing_controls": _control_labels(files)})
+    previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
+    os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(max(int(previous_timeout or 0), 600))
+    try:
+        additions = _request_part(model,
+            _instructions(contracts, _shared_state(requirements),
+                _formula_pack(requirements), _rules_v2(requirements),
+                _competition_pack(requirements)) + FEATURE_FILL_SUFFIX,
+            payload, require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"status": "SKIPPED", "error": str(error)[:600]}
+    finally:
+        if previous_timeout is None:
+            os.environ.pop("FAST_MODEL_TIMEOUT_SECONDS", None)
+        else:
+            os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = previous_timeout
+    if not additions:
+        return {"status": "SKIPPED", "reason": "no files returned"}
+    _write(additions, output)
+    merged = {**files, **additions}
+    build = _build(output)
+    if build["returncode"]:
+        _restore_app(output, files, additions)
+        console.show("Ultra-fast | Feature fill reverted", build["output"][-1200:])
+        return {"status": "REVERTED", "error": build["output"][-1500:]}
+    console.show(f"Ultra-fast | Feature fill added {len(additions)} files",
+        chr(10).join(sorted(additions)))
+    return {"status": "FILLED", "files": sorted(additions)}
 
 
 AUDIT_SUFFIX = """

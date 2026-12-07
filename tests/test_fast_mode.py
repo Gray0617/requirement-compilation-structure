@@ -29,6 +29,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _branch_map, _gated_groups, _gated_findings,
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
+    _feature_gaps,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast)
@@ -330,6 +331,36 @@ children:
 
     def test_a_tree_without_a_feature_level_returns_nothing(self):
         self.assertEqual(_feature_checklist("name: Root\nchildren:\n  - name: Only\n"), [])
+
+
+class FeatureGapAudit(unittest.TestCase):
+    TREE = """name: Root
+children:
+  - name: Module
+    children:
+      - name: Group
+        children:
+          - name: Feature A
+          - name: Feature B
+          - name: Feature C
+          - name: Feature D
+          - name: Feature E
+          - name: Feature F
+          - name: Feature G
+          - name: Feature H
+"""
+
+    def test_only_names_from_the_checklist_survive(self):
+        model = Mock()
+        model.generate_json.return_value = {"missing": [
+            {"feature": "Feature B"}, {"feature": "Invented Feature"}, "Feature D"]}
+        self.assertEqual(_feature_gaps(model, self.TREE, {"a.tsx": "x"}),
+            ["Feature B", "Feature D"])
+
+    def test_a_pack_without_a_checklist_costs_nothing(self):
+        model = Mock()
+        self.assertEqual(_feature_gaps(model, "name: Root", {}), [])
+        model.generate_json.assert_not_called()
 
 
 class DuplicateCellRoles(unittest.TestCase):
