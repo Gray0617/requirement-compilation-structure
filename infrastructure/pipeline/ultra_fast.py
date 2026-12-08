@@ -2434,8 +2434,7 @@ def refine_application(model, requirements, output, arc_dir, console):
         "known_issues": before,
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
-        "feature_checklist": (_feature_checklist(requirements)
-            if _competition_pack(requirements) else []),
+        "feature_checklist": _feature_checklist(requirements),
         "seed_accounts": _seed_accounts(requirements),
         "role_contracts": contracts})
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
@@ -2445,7 +2444,7 @@ def refine_application(model, requirements, output, arc_dir, console):
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements), _competition_pack(requirements)),
+                True, _competition_pack(requirements)),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
