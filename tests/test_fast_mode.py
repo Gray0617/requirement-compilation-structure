@@ -445,6 +445,18 @@ class DuplicateCellRoles(unittest.TestCase):
         self.assertTrue(any("exposed twice" in f and "aria-label on its td" in f for f in findings))
 
 
+class DuplicateButtonNames(unittest.TestCase):
+    def test_button_visible_text_shares_a_name_with_a_field(self):
+        text = ("<button type='button'>Reply</button>"
+            "<textarea aria-label='Reply' placeholder='Reply' />")
+        self.assertEqual(_duplicate_aria_names({"frontend/src/Comments.tsx": text}),
+            [("frontend/src/Comments.tsx", "Reply", "button/placeholder/textarea")])
+
+    def test_a_lone_button_name_is_not_a_collision(self):
+        text = "<button type='button'>Reply</button>"
+        self.assertEqual(_duplicate_aria_names({"a.tsx": text}), [])
+
+
 class HeaderMenuAudit(unittest.TestCase):
     GOOD = ("<div role='grid'><button aria-label={'Row ' + n + ' menu'}>x</button>"
         "<button aria-label={'Column ' + c + ' menu'}>x</button></div>")

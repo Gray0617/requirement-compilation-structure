@@ -779,6 +779,38 @@ def _status_label_only(files, limit=4):
 
 _LABEL_TEXT = re.compile(
     "<label[^>]*>([^<{]{1,60})</label>", re.S)
+_CONTROL_TAGS = {"button", "input", "textarea", "select", "a"}
+
+
+def _button_texts(text):
+    """Visible text of buttons whose body is a plain string.
+
+    JSX attributes may hold braces and arrow heads (`onClick={() => {...}}`),
+    so the closing `>` of the opening tag is found by counting brace depth
+    instead of with a regex.
+    """
+    found = []
+    for match in re.finditer(r"<button\b", text):
+        index = match.end()
+        depth = 0
+        while index < len(text):
+            char = text[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth = max(0, depth - 1)
+            elif char == ">" and depth == 0:
+                break
+            index += 1
+        else:
+            continue
+        end = text.find("</button>", index)
+        if end < 0:
+            continue
+        body = text[index + 1:end].strip()
+        if body and "<" not in body and "{" not in body and "}" not in body:
+            found.append(body)
+    return found
 _PLACEHOLDER = re.compile("placeholder=" + _Q + "([^" + _QUOTES + "]{1,60})" + _Q, re.S)
 
 
@@ -796,8 +828,11 @@ def _duplicate_aria_names(files, limit=6):
         names = {}
         for match in _TAG_NAME.finditer(text):
             label = match.group(2).strip()
-            if label and not label.startswith("{"):
-                names.setdefault(label, set()).add(match.group(1).lower())
+            tag = match.group(1).lower()
+            # Landmark and dialog labels (section/div) name a region, not a
+            # control; only interactive elements can collide with a field.
+            if label and not label.startswith("{") and tag in _CONTROL_TAGS:
+                names.setdefault(label, set()).add(tag)
         for match in _LABEL_TEXT.finditer(text):
             label = match.group(1).strip()
             if label:
@@ -806,6 +841,8 @@ def _duplicate_aria_names(files, limit=6):
             label = match.group(1).strip()
             if label:
                 names.setdefault(label, set()).add("placeholder")
+        for label in _button_texts(text):
+            names.setdefault(label, set()).add("button")
         fields = {"input", "textarea", "select", "label", "placeholder"}
         for label, tags in sorted(names.items()):
             nonfields = tags - fields
