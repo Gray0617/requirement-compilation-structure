@@ -2512,7 +2512,24 @@ def refine_application(model, requirements, output, arc_dir, console):
                     for path in fill.get("files", []) if (output / path).is_file()}}
         else:
             feature_fill = {"status": "COMPLETE"}
+    role_fill = None
+    if _flag("ULTRA_FAST_ROLE_FILL", "0"):
+        literal_gaps = [{"feature": f"{literal} (role={role})", "missing": [literal]}
+            for literal, role in _missing_role_literals(requirements, merged)]
+        if literal_gaps:
+            console.show("Ultra-fast | Role literal fill",
+                ", ".join(gap["missing"][0] for gap in literal_gaps[:8]))
+            fill = _fill_features(model, requirements, output, merged, literal_gaps, console)
+            role_fill = {"status": fill.get("status"), "gaps": literal_gaps,
+                "files": fill.get("files", [])}
+            if fill.get("status") == "FILLED":
+                merged = {**merged, **{path: (output / path).read_text(encoding="utf-8")
+                    for path in fill.get("files", []) if (output / path).is_file()}}
+        else:
+            role_fill = {"status": "COMPLETE"}
     result = {"status": "GREEN", "changed": sorted(files), "coverage": coverage}
+    if role_fill is not None:
+        result["role_fill"] = role_fill
     if feature_fill:
         result["feature_fill"] = feature_fill
     return result
