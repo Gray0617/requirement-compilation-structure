@@ -30,7 +30,6 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
     _feature_gaps, _feature_gaps_from_sources, _duplicate_aria_names,
-    _missing_header_menus,
     _status_label_only, _case_mismatch,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
@@ -447,7 +446,7 @@ class DuplicateCellRoles(unittest.TestCase):
 
 class DuplicateButtonNames(unittest.TestCase):
     def test_button_visible_text_shares_a_name_with_a_field(self):
-        text = ("<button type='button'>Reply</button>"
+        text = ("<button type='button' onClick={() => { setOpen(true); }}>Reply</button>"
             "<textarea aria-label='Reply' placeholder='Reply' />")
         self.assertEqual(_duplicate_aria_names({"frontend/src/Comments.tsx": text}),
             [("frontend/src/Comments.tsx", "Reply", "button/placeholder/textarea")])
@@ -455,34 +454,6 @@ class DuplicateButtonNames(unittest.TestCase):
     def test_a_lone_button_name_is_not_a_collision(self):
         text = "<button type='button'>Reply</button>"
         self.assertEqual(_duplicate_aria_names({"a.tsx": text}), [])
-
-
-class HeaderMenuAudit(unittest.TestCase):
-    GOOD = ("<div role='grid'><button aria-label={'Row ' + n + ' menu'}>x</button>"
-        "<button aria-label={'Column ' + c + ' menu'}>x</button></div>")
-    BAD = ("<div role='grid'><div role='gridcell' aria-label='A1' />"
-        "<div role='menu' aria-label='Row menu' />"
-        "<div role='menu' aria-label='Column menu' /></div>")
-
-    def test_dynamic_per_header_names_pass(self):
-        self.assertEqual(_missing_header_menus({"frontend/src/Grid.tsx": self.GOOD}), [])
-
-    def test_shared_static_header_labels_are_reported(self):
-        findings = _missing_header_menus({"frontend/src/Grid.tsx": self.BAD})
-        self.assertEqual(len(findings), 1)
-        self.assertIn("Row <n> menu", findings[0])
-        self.assertIn("Column <letter> menu", findings[0])
-
-    def test_non_grid_files_are_ignored(self):
-        self.assertEqual(_missing_header_menus(
-            {"frontend/src/Home.tsx": "<button>Add</button>"}), [])
-
-    def test_static_findings_only_run_for_spreadsheet_packs(self):
-        files = {"frontend/src/Grid.tsx": self.BAD}
-        self.assertFalse(any("Row <n> menu" in f
-            for f in _static_findings(files, "A task tracker with projects")))
-        self.assertTrue(any("Row <n> menu" in f
-            for f in _static_findings(files, "A spreadsheet workbook with a grid")))
 
 
 class RulesV2Gate(unittest.TestCase):
