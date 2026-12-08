@@ -818,6 +818,33 @@ def _duplicate_aria_names(files, limit=6):
     return hits
 
 
+_ROLE_LITERAL = re.compile(r'"([^"\n]{2,60})"\s*\(role=([a-z]+)\)')
+
+
+def _missing_role_literals(requirements, files, limit=8):
+    """Quoted controls the requirement annotates with a role but sources omit.
+
+    Placeholders (`<...>`, `{...}`) and dynamic values with an email are not
+    literal names and are skipped.
+    """
+    sources = " ".join(files.values()).lower()
+    seen, hits = set(), []
+    for match in _ROLE_LITERAL.finditer(requirements or ""):
+        literal, role = match.group(1).strip(), match.group(2)
+        if any(char in literal for char in "<>{}") or "@" in literal:
+            continue
+        key = literal.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key in sources:
+            continue
+        hits.append((literal, role))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
 def _static_findings(files, requirements=None, limit=8):
     """Defects a reader can see without running anything.
 
