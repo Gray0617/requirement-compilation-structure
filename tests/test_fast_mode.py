@@ -30,6 +30,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
     _feature_gaps, _feature_gaps_from_sources, _duplicate_aria_names,
+    _missing_role_literals,
     _status_label_only, _case_mismatch,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
@@ -442,6 +443,27 @@ class DuplicateCellRoles(unittest.TestCase):
     def test_the_finding_names_the_fix(self):
         findings = _static_findings({"frontend/src/pages/Worksheet.tsx": self.BAD})
         self.assertTrue(any("exposed twice" in f and "aria-label on its td" in f for f in findings))
+
+
+class RoleLiteralAudit(unittest.TestCase):
+    REQ = ('The form contains "Email"(role=textbox) and '
+        '"Forgot password?"(role=button). The feed uses "Tag <name>"(role=region).')
+
+    def test_missing_role_annotated_literal_is_reported(self):
+        hits = _missing_role_literals(self.REQ, {"a.tsx": "<input aria-label='Email' />"})
+        self.assertEqual(hits, [("Forgot password?", "button")])
+
+    def test_present_literal_is_not_reported(self):
+        self.assertEqual(_missing_role_literals(self.REQ, {"a.tsx":
+            "Email Forgot password? Tag text"}), [])
+
+    def test_placeholders_are_ignored(self):
+        hits = _missing_role_literals(self.REQ, {"a.tsx": "Email"})
+        self.assertNotIn("Tag <name>", [literal for literal, _ in hits])
+
+    def test_static_findings_carry_the_literal_gap(self):
+        findings = _static_findings({"a.tsx": "Email"}, self.REQ)
+        self.assertTrue(any("Forgot password?" in f for f in findings))
 
 
 class RulesV2Gate(unittest.TestCase):
