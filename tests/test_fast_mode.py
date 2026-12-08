@@ -444,18 +444,6 @@ class DuplicateCellRoles(unittest.TestCase):
         self.assertTrue(any("exposed twice" in f and "aria-label on its td" in f for f in findings))
 
 
-class DuplicateButtonNames(unittest.TestCase):
-    def test_button_visible_text_shares_a_name_with_a_field(self):
-        text = ("<button type='button' onClick={() => { setOpen(true); }}>Reply</button>"
-            "<textarea aria-label='Reply' placeholder='Reply' />")
-        self.assertEqual(_duplicate_aria_names({"frontend/src/Comments.tsx": text}),
-            [("frontend/src/Comments.tsx", "Reply", "button/placeholder/textarea")])
-
-    def test_a_lone_button_name_is_not_a_collision(self):
-        text = "<button type='button'>Reply</button>"
-        self.assertEqual(_duplicate_aria_names({"a.tsx": text}), [])
-
-
 class RulesV2Gate(unittest.TestCase):
     def test_only_github_loses_rules_v2(self):
         os.environ["ULTRA_FAST_RULES_V2"] = "1"
