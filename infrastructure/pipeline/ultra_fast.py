@@ -818,6 +818,37 @@ def _duplicate_aria_names(files, limit=6):
     return hits
 
 
+def _dynamic_header_names(text, word):
+    """True when `word` is followed by a concatenation or template value."""
+    for match in re.finditer(word, text):
+        window = text[match.end():match.end() + 24]
+        if "+" in window or "${" in window:
+            return True
+    return False
+
+
+def _missing_header_menus(files):
+    """Spreadsheet grids need a menu button on every row and column header.
+
+    The Sheet prototype exposes buttons named `Row 3 menu` / `Column B menu`.
+    v62_6 offered only a shared `Row menu` context menu and scored 6/100, while
+    the build with per-header buttons scored 54 (docs/RUN-ANALYSIS.md). Naming
+    the affordance is free and gives refine a concrete target.
+    """
+    grid = [path for path, text in files.items()
+            if path.endswith((".tsx", ".jsx"))
+            and ("gridcell" in text or 'role="grid"' in text or "role='grid'" in text)]
+    if not grid:
+        return []
+    rows = any(_dynamic_header_names(files[path], "Row") for path in grid)
+    cols = any(_dynamic_header_names(files[path], "Column") for path in grid)
+    if rows and cols:
+        return []
+    return [f"{grid[0]} renders a grid without per-row/per-column menu buttons; "
+            "give each row header a button named 'Row <n> menu' and each column "
+            "header a button named 'Column <letter> menu', each opening Insert/Delete"]
+
+
 def _static_findings(files, requirements=None, limit=8):
     """Defects a reader can see without running anything.
 
@@ -850,6 +881,8 @@ def _static_findings(files, requirements=None, limit=8):
         findings.append(f"{path} renders gridcell inputs inside a <table role='grid'>; "
             "each cell is exposed twice with the same name, so remove role from the "
             "input and put aria-label on its td")
+    if requirements and _formula_pack(requirements):
+        findings.extend(_missing_header_menus(files))
     for path, label, tags in _duplicate_aria_names(files):
         findings.append(f"{path} gives the name {label!r} to both {tags}; "
             "one lookup resolves to two elements, so give one of them a distinct name")

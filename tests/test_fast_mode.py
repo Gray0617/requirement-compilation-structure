@@ -30,6 +30,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
     _feature_gaps, _feature_gaps_from_sources, _duplicate_aria_names,
+    _missing_header_menus,
     _status_label_only, _case_mismatch,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _static_findings, _timeout_action, _valid_files,
@@ -442,6 +443,34 @@ class DuplicateCellRoles(unittest.TestCase):
     def test_the_finding_names_the_fix(self):
         findings = _static_findings({"frontend/src/pages/Worksheet.tsx": self.BAD})
         self.assertTrue(any("exposed twice" in f and "aria-label on its td" in f for f in findings))
+
+
+class HeaderMenuAudit(unittest.TestCase):
+    GOOD = ("<div role='grid'><button aria-label={'Row ' + n + ' menu'}>x</button>"
+        "<button aria-label={'Column ' + c + ' menu'}>x</button></div>")
+    BAD = ("<div role='grid'><div role='gridcell' aria-label='A1' />"
+        "<div role='menu' aria-label='Row menu' />"
+        "<div role='menu' aria-label='Column menu' /></div>")
+
+    def test_dynamic_per_header_names_pass(self):
+        self.assertEqual(_missing_header_menus({"frontend/src/Grid.tsx": self.GOOD}), [])
+
+    def test_shared_static_header_labels_are_reported(self):
+        findings = _missing_header_menus({"frontend/src/Grid.tsx": self.BAD})
+        self.assertEqual(len(findings), 1)
+        self.assertIn("Row <n> menu", findings[0])
+        self.assertIn("Column <letter> menu", findings[0])
+
+    def test_non_grid_files_are_ignored(self):
+        self.assertEqual(_missing_header_menus(
+            {"frontend/src/Home.tsx": "<button>Add</button>"}), [])
+
+    def test_static_findings_only_run_for_spreadsheet_packs(self):
+        files = {"frontend/src/Grid.tsx": self.BAD}
+        self.assertFalse(any("Row <n> menu" in f
+            for f in _static_findings(files, "A task tracker with projects")))
+        self.assertTrue(any("Row <n> menu" in f
+            for f in _static_findings(files, "A spreadsheet workbook with a grid")))
 
 
 class RulesV2Gate(unittest.TestCase):
