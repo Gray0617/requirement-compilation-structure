@@ -819,10 +819,19 @@ def _duplicate_aria_names(files, limit=6):
 
 
 def _dynamic_header_names(text, word):
-    """True when `word` is followed by a concatenation or template value."""
-    for match in re.finditer(word, text):
-        window = text[match.end():match.end() + 24]
-        if "+" in window or "${" in window:
+    """True when an aria-label names `word ... menu` with a runtime value.
+
+    Only the accessible-name line counts. Arithmetic such as `row + 1` and
+    labels without the word "menu" (`'Row ' + row` on a read-only header) are
+    not header-menu affordances.
+    """
+    for line in text.splitlines():
+        lowered = line.lower()
+        if "aria-label" not in lowered and "arialabel" not in lowered:
+            continue
+        if "menu" not in lowered or word not in line:
+            continue
+        if "+" in line or "${" in line:
             return True
     return False
 
@@ -835,9 +844,11 @@ def _missing_header_menus(files):
     the build with per-header buttons scored 54 (docs/RUN-ANALYSIS.md). Naming
     the affordance is free and gives refine a concrete target.
     """
-    grid = [path for path, text in files.items()
-            if path.endswith((".tsx", ".jsx"))
-            and ("gridcell" in text or 'role="grid"' in text or "role='grid'" in text)]
+    candidates = [(path, text) for path, text in files.items()
+                  if path.endswith((".tsx", ".jsx"))]
+    cells = [path for path, text in candidates if "gridcell" in text]
+    grid = cells or [path for path, text in candidates
+                     if 'role="grid"' in text or "role='grid'" in text]
     if not grid:
         return []
     rows = any(_dynamic_header_names(files[path], "Row") for path in grid)
