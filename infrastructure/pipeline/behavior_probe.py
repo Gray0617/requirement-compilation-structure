@@ -118,6 +118,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
 
 (async () => {
   const steps = [];
+  let stage = 'login';
   const browser = await chromium.launch();
   const page = await browser.newPage();
   const base = CONFIG.base.replace(/\\/$/, '');
@@ -143,6 +144,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     throw new Error('field not found: ' + name);
   };
   try {
+    stage = 'login';
     await page.goto(base + '/login', { waitUntil: 'domcontentloaded', timeout: 15000 });
     await page.waitForTimeout(500);
     const email = page.getByLabel('Email', { exact: true });
@@ -158,6 +160,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     await page.waitForTimeout(800);
     record('login', true);
 
+    stage = 'publish question';
     await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 15000 });
     await page.waitForTimeout(500);
     await (await action(CONFIG.names['Ask Question'])).click();
@@ -180,6 +183,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     }
     record('publish question', true);
 
+    stage = 'open question';
     const post = page.getByRole('region', { name: CONFIG.names['Question post'], exact: true });
     const bodyText = await page.locator('body').innerText().catch(() => '');
     const onDetail = (await post.count()) > 0 && bodyText.includes(CONFIG.title);
@@ -194,6 +198,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     record('open question', (await post.count()) > 0,
       'Question post regions: ' + (await post.count()));
 
+    stage = 'answer visible in Answers';
     await (await field(CONFIG.names['Your Answer'])).fill(CONFIG.answer);
     await (await action(CONFIG.names['Post Your Answer'])).click();
     await page.waitForTimeout(900);
@@ -204,6 +209,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     record('answer visible in Answers', count > 0,
       'Answer by ' + CONFIG.display + ' regions: ' + count);
 
+    stage = 'tags clickable in question post';
     const postRegion = page.getByRole('region',
       { name: CONFIG.names['Question post'], exact: true }).first();
     const missingTags = [];
@@ -217,6 +223,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     record('tags clickable in question post', missingTags.length === 0,
       'missing: ' + missingTags.join(','), false);
 
+    stage = 'weak password rejected';
     await page.goto(base + '/signup', { waitUntil: 'domcontentloaded', timeout: 15000 });
     await page.waitForTimeout(600);
     const form = page.getByRole('region', { name: 'Sign up', exact: true });
@@ -234,8 +241,14 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     console.log(JSON.stringify({ status: steps.every((step) => step.ok)
       ? 'PASS' : 'FAIL', steps }));
   } catch (error) {
-    console.log(JSON.stringify({ status: 'FAIL', steps,
-      error: String(error).split('\\n')[0] }));
+    // A thrown control/field lookup fails before record(), so attribute the
+    // error to the phase that was running; otherwise the repair pass sees no
+    // failed step to target.
+    const message = String(error).split('\\n')[0];
+    if (!steps.some((step) => step.name === stage && !step.ok)) {
+      steps.push({ name: stage, ok: false, detail: message });
+    }
+    console.log(JSON.stringify({ status: 'FAIL', steps, error: message }));
   } finally {
     await browser.close();
   }

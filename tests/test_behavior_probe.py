@@ -41,6 +41,8 @@ class BehaviorProbe(unittest.TestCase):
         self.assertIn("publish question", source)
         self.assertIn("answer visible in Answers", source)
         self.assertIn("Answer by ", source)
+        self.assertIn("stage = 'publish question'", source)
+        self.assertIn("step.name === stage", source)
         self.assertNotIn("}, null, 1)", source)
 
     def test_a_supplied_module_path_is_embedded(self):
