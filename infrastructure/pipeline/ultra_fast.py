@@ -19,8 +19,8 @@ from infrastructure.shared.agent.budgets import ultra_fast_mode
 from infrastructure.shared.models.text import TextModel
 from infrastructure.shared.project.dependencies import install_dependencies
 from infrastructure.stages.frontend.ui.testing import FrontendChecks
-from infrastructure.pipeline.behavior_probe import (REQUIRED, probe_config,
-    probe_names, run_probe)
+from infrastructure.pipeline.behavior_probe import (REQUIRED, STEP_RULES,
+    probe_config, probe_names, run_probe, target_files)
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
@@ -3535,7 +3535,23 @@ def _probe_account(requirements):
     return None
 
 
-def _behavior_check(requirements, output, console):
+def _probe_plan(requirements):
+    """(config, None) for a Q&A pack with a usable seed account, else (None, skip)."""
+    contract = compile_contract(requirements, "prose")
+    names = probe_names(contract)
+    missing = [name for name in REQUIRED if name not in names]
+    if missing:
+        return None, {"status": "SKIPPED",
+            "reason": "pack does not use the Q&A flow", "missing": missing}
+    account = _probe_account(requirements)
+    if account is None:
+        return None, {"status": "SKIPPED",
+            "reason": "no seed account with a display name"}
+    login, display = account
+    return probe_config(contract, "", login, display), None
+
+
+def _behavior_check(requirements, output):
     """Run the pack-derived behaviour probe against the built application (M21).
 
     It exercises the one flow the contract audit cannot see: sign in, publish a
@@ -3544,21 +3560,108 @@ def _behavior_check(requirements, output, console):
     database, so a pass proves the built product works end to end without a
     model call. Results are diagnostic only; nothing here edits or reverts.
     """
-    contract = compile_contract(requirements, "prose")
-    names = probe_names(contract)
-    missing = [name for name in REQUIRED if name not in names]
-    if missing:
-        return {"status": "SKIPPED", "reason": "pack does not use the Q&A flow",
-            "missing": missing}
-    account = _probe_account(requirements)
-    if account is None:
-        return {"status": "SKIPPED", "reason": "no seed account with a display name"}
-    login, display = account
-    return run_probe(output, probe_config(contract, "", login, display))
+    config, skipped = _probe_plan(requirements)
+    if config is None:
+        return skipped
+    return run_probe(output, config)
 
 
-def _maybe_behavior_check(requirements, output, arc_dir, console, report):
-    """Attach the post-generation behaviour result to the run report."""
+BEHAVIOR_REPAIR_PROMPT = """A built application compiles but fails a runtime
+behaviour check. failed_steps lists each failed probe step with the observed
+detail, and behaviour_rules states what those steps require. Repair the listed
+files so every failed step passes:
+- controls must stay reachable by their current role and accessible name;
+- a tag shown in a question must be a button or link whose accessible name is
+  the tag text, not plain span text;
+- an answer must render inside the Answers region as a region named
+  "Answer by <display name>";
+- a weak password must show a visible minimum-length message and must not
+  create the account.
+Preserve every route, control, accessible name, state field and behaviour that
+already works; do not rename or restructure unrelated elements. Return exactly
+one JSON object: {"files": {"<path>": "<complete new content>"}}. Change only
+the listed files."""
+
+
+def _behavior_repair_pass(model, requirements, output, console, before):
+    """Repair the files that own a failed behaviour step, verified by the probe.
+
+    The probe is the oracle: the pass is kept only when the failed-step set
+    shrinks and no new step fails. Any build error, missing probe result or
+    unchanged failure restores the original files and rebuilds (M22).
+    """
+    failed = [step for step in before.get("steps", []) if not step.get("ok")]
+    if not failed:
+        return {"status": "SKIPPED", "reason": "no failed step"}
+    config, skipped = _probe_plan(requirements)
+    if config is None:
+        return skipped
+    files = _source_files(output)
+    paths = target_files(files, [step.get("name", "") for step in failed])
+    originals = {path: files[path] for path in paths if path in files}
+    if not originals:
+        return {"status": "SKIPPED", "reason": "no target file",
+            "steps": [step.get("name") for step in failed]}
+    rules = [STEP_RULES[step["name"]] for step in failed
+        if step.get("name") in STEP_RULES]
+    payload = {"requirements_yaml": requirements, "files_to_repair": originals,
+        "failed_steps": failed, "behaviour_rules": rules,
+        "probe": {"display": config.get("display"), "tags": config.get("tags")}}
+    try:
+        repaired = _request_part(model,
+            BEHAVIOR_REPAIR_PROMPT + "\n\nBehaviour rules:\n" + "\n".join(rules),
+            payload, require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"status": "SKIPPED", "reason": str(error)[:500]}
+    touched = {path: text for path, text in repaired.items() if path in originals}
+    if not touched:
+        return {"status": "SKIPPED", "reason": "no listed file returned"}
+    rewritten = _rewritten_files(originals, touched)
+    if rewritten:
+        return {"status": "REVERTED", "reason": "model rewrote the file",
+            "files": rewritten}
+    _write(touched, output)
+    build = _build(output)
+    if build["returncode"]:
+        _restore_app(output, originals, touched)
+        return {"status": "REVERTED", "reason": "build failed",
+            "files": sorted(touched), "output": build["output"][-2000:]}
+    after = run_probe(output, config)
+    before_names = {step.get("name", "?") for step in failed}
+    before_ok = {step.get("name", "?") for step in before.get("steps", [])
+        if step.get("ok")}
+    after_names = {step.get("name", "?") for step in after.get("steps", [])
+        if not step.get("ok")}
+    after_ok = {step.get("name", "?") for step in after.get("steps", [])
+        if step.get("ok")}
+    # The probe stops at the first fatal step, so a repair that gets further and
+    # then exposes a later defect is still progress. Any previously passing step
+    # that now fails is a regression, whatever the count says.
+    regressed = after_names & before_ok
+    improved = after.get("status") == "PASS" or (
+        after.get("status") == "FAIL" and not regressed
+        and (after_names < before_names or len(after_ok) > len(before_ok)))
+    if not improved:
+        _restore_app(output, originals, touched)
+        return {"status": "REVERTED", "reason": "probe did not improve",
+            "files": sorted(touched), "before": sorted(before_names),
+            "after": sorted(after_names), "probe": after,
+            "probe_status": after.get("status")}
+    files.update(touched)
+    console.show("Ultra-fast | Behaviour repair",
+        "fixed " + (", ".join(sorted(before_names - after_names)) or "flow")
+        + " via " + ", ".join(sorted(touched)))
+    return {"status": "IMPROVED", "files": sorted(touched),
+        "before": sorted(before_names), "after": sorted(after_names),
+        "probe": after}
+
+
+def _maybe_behavior_check(model, requirements, output, arc_dir, console, report):
+    """Attach the post-generation behaviour result to the run report.
+
+    On a FAIL, an opt-in targeted repair pass (M22) tries to fix the files that
+    own the failed steps and keeps the change only when the probe improves.
+    """
     if not _flag("ULTRA_FAST_BEHAVIOR_CHECK", "0"):
         return report
     if report.get("status") not in {"GREEN", "PARTIAL"}:
@@ -3567,9 +3670,19 @@ def _maybe_behavior_check(requirements, output, arc_dir, console, report):
         save_json(arc_dir / "ultra_fast.json", report)
         return report
     try:
-        result = _behavior_check(requirements, output, console)
+        result = _behavior_check(requirements, output)
     except Exception as error:  # a diagnostic must never fail the generation
         result = {"status": "SKIPPED", "reason": str(error)[:500]}
+    if result.get("status") == "FAIL" \
+            and _flag("ULTRA_FAST_BEHAVIOR_REPAIR", "0"):
+        try:
+            repair = _behavior_repair_pass(model, requirements, output, console,
+                result)
+        except Exception as error:  # a failed repair must keep the application
+            repair = {"status": "SKIPPED", "reason": str(error)[:500]}
+        report["behavior_repair"] = repair
+        if repair.get("status") == "IMPROVED":
+            result = repair.get("probe") or result
     report["behavior_check"] = result
     if result.get("status") == "PASS":
         console.show("Ultra-fast | Behaviour check", "PASS: the full Q&A flow works")
@@ -3635,8 +3748,8 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
                 len(tree.leaves))
             report = _maybe_seed_repair(model, requirements, output, arc_dir,
                 console, report, accounts)
-            return _maybe_behavior_check(requirements, output, arc_dir, console,
-                report)
+            return _maybe_behavior_check(model, requirements, output, arc_dir,
+                console, report)
         console.show("Ultra-fast | Switching to 4-leaf continuation groups",
             "The single response either timed out or did not build. Existing files are preserved.")
     else:
@@ -3654,7 +3767,8 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         len(tree.leaves))
     report = _maybe_seed_repair(model, requirements, output, arc_dir, console,
         report, accounts)
-    return _maybe_behavior_check(requirements, output, arc_dir, console, report)
+    return _maybe_behavior_check(model, requirements, output, arc_dir, console,
+        report)
 
 
 def should_ultra_fast(input_dir: Path) -> bool:

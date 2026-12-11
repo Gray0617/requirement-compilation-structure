@@ -22,6 +22,7 @@ from pathlib import Path
 import urllib.request
 
 from infrastructure.pipeline.contract import Contract, compile_contract
+from infrastructure.pipeline.contract_audit import scan_elements
 
 REQUIRED = ("Ask Question", "Title", "Body", "Tags", "Post Your Question",
     "Your Answer", "Post Your Answer", "Answers", "Question post")
@@ -36,6 +37,61 @@ def probe_names(contract: Contract) -> set[str]:
     """
     return {row.name for group in ("pages", "regions", "navs", "controls",
         "literals", "seeds", "items") for row in getattr(contract, group)}
+
+
+STEP_TARGETS = {
+    "login": ("Log in", "Email", "Password"),
+    "publish question": ("Ask Question", "Title", "Body", "Tags",
+        "Post Your Question"),
+    "open question": ("Question feed",),
+    "answer visible in Answers": ("Question post", "Your Answer",
+        "Post Your Answer", "Answers"),
+    "tags clickable in question post": ("Question post", "Tags"),
+    "weak password rejected": ("Sign up", "Password"),
+}
+
+STEP_RULES = {
+    "login": "Signing in with the seed email and password must succeed and "
+        "leave a signed-in session.",
+    "publish question": "Ask Question must open an editor containing Title, "
+        "Body and Tags; submitting Post Your Question must create the question.",
+    "open question": "The published question must be linked from the home "
+        "question feed and open its detail page.",
+    "answer visible in Answers": "The submitted answer must render inside the "
+        "Answers region as a region named \"Answer by <display name>\".",
+    "tags clickable in question post": "Every tag shown in the question detail "
+        "must be a button or link whose accessible name is the tag text, not "
+        "plain span text.",
+    "weak password rejected": "A password shorter than the minimum must be "
+        "rejected with a visible minimum-length message and must not create "
+        "the account.",
+}
+
+
+def target_files(files: dict[str, str], steps, limit: int = 3) -> list[str]:
+    """Source files that own the containers or controls a failed step uses.
+
+    The audit's element scanner already resolves JSX structure, so a failing
+    "Question post" step points at the page that renders that region instead of
+    every file that mentions a tag.
+    """
+    wanted = set()
+    for step in steps:
+        wanted.update(STEP_TARGETS.get(step, ()))
+    if not wanted:
+        return []
+    paths: list[str] = []
+    for element in scan_elements(files):
+        if element.exact and element.label in wanted \
+                and element.path not in paths:
+            paths.append(element.path)
+    for path, text in sorted(files.items()):
+        if path in paths or not path.endswith((".tsx", ".jsx")):
+            continue
+        if any(f">{name}<" in text or f'"{name}"' in text
+                or f"'{name}'" in text for name in wanted):
+            paths.append(path)
+    return paths[:limit]
 
 
 def probe_config(contract: Contract, base_url: str, login: dict,

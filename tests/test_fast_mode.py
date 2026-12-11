@@ -1907,7 +1907,7 @@ class BehaviorCheck(unittest.TestCase):
             "description": {"text": '"Posts"(role=region) lists posts.'},
             "children": []})
         with patch.object(ultra_fast, "run_probe") as probe:
-            result = _behavior_check(text, Path("x"), Mock())
+            result = _behavior_check(text, Path("x"))
         self.assertEqual(result["status"], "SKIPPED")
         self.assertIn("missing", result)
         probe.assert_not_called()
@@ -1915,7 +1915,7 @@ class BehaviorCheck(unittest.TestCase):
     def test_the_probe_gets_the_seed_login(self):
         with patch.object(ultra_fast, "run_probe", return_value={"status": "PASS",
                 "steps": []}) as probe:
-            result = _behavior_check(self.requirements(), Path("x"), Mock())
+            result = _behavior_check(self.requirements(), Path("x"))
         self.assertEqual(result["status"], "PASS")
         config = probe.call_args[0][1]
         self.assertEqual(config["login"]["email"], "stack_user@example.com")
@@ -1927,8 +1927,8 @@ class BehaviorReport(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         with patch.dict(os.environ, {}, clear=True):
-            report = _maybe_behavior_check("", Path("x"), Path(directory.name),
-                Mock(), {"status": "GREEN"})
+            report = _maybe_behavior_check(Mock(), "", Path("x"),
+                Path(directory.name), Mock(), {"status": "GREEN"})
         self.assertNotIn("behavior_check", report)
 
     def test_a_pass_is_recorded(self):
@@ -1938,7 +1938,7 @@ class BehaviorReport(unittest.TestCase):
         with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1"}), \
                 patch.object(ultra_fast, "_behavior_check",
                     return_value={"status": "PASS", "steps": []}):
-            report = _maybe_behavior_check("", Path("x"), root, Mock(),
+            report = _maybe_behavior_check(Mock(), "", Path("x"), root, Mock(),
                 {"status": "GREEN"})
         self.assertEqual(report["behavior_check"]["status"], "PASS")
         saved = json.loads((root / "ultra_fast.json").read_text(encoding="utf-8"))
@@ -1949,10 +1949,197 @@ class BehaviorReport(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1"}), \
                 patch.object(ultra_fast, "_behavior_check") as probe:
-            report = _maybe_behavior_check("", Path("x"), Path(directory.name),
-                Mock(), {"status": "FAILED"})
+            report = _maybe_behavior_check(Mock(), "", Path("x"),
+                Path(directory.name), Mock(), {"status": "FAILED"})
         self.assertEqual(report["behavior_check"]["status"], "SKIPPED")
         probe.assert_not_called()
+
+
+QUESTION_SOURCE = """export default function Question() {
+  return (
+    <section role="region" aria-label="Question post">
+      <h1>Question</h1>
+      <div>{tags.map((tag) => (<span key={tag}>{tag}</span>))}</div>
+    </section>
+  );
+}
+"""
+QUESTION_FIXED = QUESTION_SOURCE.replace("<span key={tag}>{tag}</span>",
+    "<button key={tag} type='button'>{tag}</button>")
+QUESTION_PATH = "frontend/src/pages/Question.tsx"
+TAG_STEP = "tags clickable in question post"
+
+
+class RepairModel:
+    def __init__(self, response):
+        self.response = response
+        self.calls = 0
+
+    def generate_json(self, prompt, payload, temperature=0.0, reasoning=None):
+        self.calls += 1
+        return {"files": dict(self.response)}
+
+
+def question_workspace():
+    directory = TemporaryDirectory()
+    root = Path(directory.name)
+    target = root / QUESTION_PATH
+    target.parent.mkdir(parents=True)
+    target.write_text(QUESTION_SOURCE, encoding="utf-8")
+    return directory, root
+
+
+def failed(tag_step=TAG_STEP, extra=()):
+    steps = [{"name": tag_step, "ok": False, "detail": "missing"}]
+    steps.extend({"name": name, "ok": False, "detail": ""} for name in extra)
+    return {"status": "FAIL", "steps": steps}
+
+
+class BehaviorRepair(unittest.TestCase):
+    def test_a_failing_step_is_repaired_and_verified(self):
+        directory, root = question_workspace()
+        self.addCleanup(directory.cleanup)
+        after = {"status": "PASS", "steps": [{"name": TAG_STEP, "ok": True}]}
+        model = RepairModel({QUESTION_PATH: QUESTION_FIXED})
+        with patch.object(ultra_fast, "_build", return_value={
+                "returncode": 0, "output": ""}), \
+                patch.object(ultra_fast, "run_probe", return_value=after):
+            result = ultra_fast._behavior_repair_pass(model,
+                BEHAVIOR_REQUIREMENTS, root, Mock(), failed())
+        self.assertEqual(result["status"], "IMPROVED")
+        self.assertEqual(result["before"], [TAG_STEP])
+        self.assertEqual(result["after"], [])
+        self.assertEqual(result["probe"], after)
+        self.assertIn("<button", (root / QUESTION_PATH).read_text(
+            encoding="utf-8"))
+
+    def test_a_new_failure_reverts_the_repair(self):
+        directory, root = question_workspace()
+        self.addCleanup(directory.cleanup)
+        after = failed(extra=("answer visible in Answers",))
+        model = RepairModel({QUESTION_PATH: QUESTION_FIXED})
+        with patch.object(ultra_fast, "_build", return_value={
+                "returncode": 0, "output": ""}), \
+                patch.object(ultra_fast, "run_probe", return_value=after):
+            result = ultra_fast._behavior_repair_pass(model,
+                BEHAVIOR_REQUIREMENTS, root, Mock(), failed())
+        self.assertEqual(result["status"], "REVERTED")
+        self.assertEqual((root / QUESTION_PATH).read_text(encoding="utf-8"),
+            QUESTION_SOURCE)
+
+    def test_reaching_further_steps_is_an_improvement(self):
+        directory, root = question_workspace()
+        self.addCleanup(directory.cleanup)
+        before = {"status": "FAIL", "steps": [
+            {"name": "login", "ok": True},
+            {"name": "publish question", "ok": True},
+            {"name": "open question", "ok": True},
+            {"name": "answer visible in Answers", "ok": False,
+             "detail": "not rendered"}]}
+        after = {"status": "FAIL", "steps": [
+            {"name": "login", "ok": True},
+            {"name": "publish question", "ok": True},
+            {"name": "open question", "ok": True},
+            {"name": "answer visible in Answers", "ok": True},
+            {"name": TAG_STEP, "ok": False, "detail": "missing"}]}
+        model = RepairModel({QUESTION_PATH: QUESTION_FIXED})
+        with patch.object(ultra_fast, "_build", return_value={
+                "returncode": 0, "output": ""}), \
+                patch.object(ultra_fast, "run_probe", return_value=after):
+            result = ultra_fast._behavior_repair_pass(model,
+                BEHAVIOR_REQUIREMENTS, root, Mock(), before)
+        self.assertEqual(result["status"], "IMPROVED")
+        self.assertEqual(result["after"], [TAG_STEP])
+
+    def test_a_step_that_previously_passed_must_not_regress(self):
+        directory, root = question_workspace()
+        self.addCleanup(directory.cleanup)
+        before = {"status": "FAIL", "steps": [
+            {"name": "login", "ok": True},
+            {"name": TAG_STEP, "ok": False, "detail": "missing"}]}
+        after = {"status": "FAIL", "steps": [
+            {"name": "login", "ok": False, "detail": "broken"},
+            {"name": "publish question", "ok": True},
+            {"name": "answer visible in Answers", "ok": True}]}
+        model = RepairModel({QUESTION_PATH: QUESTION_FIXED})
+        with patch.object(ultra_fast, "_build", return_value={
+                "returncode": 0, "output": ""}), \
+                patch.object(ultra_fast, "run_probe", return_value=after):
+            result = ultra_fast._behavior_repair_pass(model,
+                BEHAVIOR_REQUIREMENTS, root, Mock(), before)
+        self.assertEqual(result["status"], "REVERTED")
+
+    def test_an_unverifiable_probe_reverts_the_repair(self):
+        directory, root = question_workspace()
+        self.addCleanup(directory.cleanup)
+        model = RepairModel({QUESTION_PATH: QUESTION_FIXED})
+        with patch.object(ultra_fast, "_build", return_value={
+                "returncode": 0, "output": ""}), \
+                patch.object(ultra_fast, "run_probe", return_value={
+                    "status": "SKIPPED", "reason": "playwright is not installed"}):
+            result = ultra_fast._behavior_repair_pass(model,
+                BEHAVIOR_REQUIREMENTS, root, Mock(), failed())
+        self.assertEqual(result["status"], "REVERTED")
+        self.assertEqual((root / QUESTION_PATH).read_text(encoding="utf-8"),
+            QUESTION_SOURCE)
+
+    def test_a_failed_build_reverts_the_repair(self):
+        directory, root = question_workspace()
+        self.addCleanup(directory.cleanup)
+        model = RepairModel({QUESTION_PATH: QUESTION_FIXED})
+        with patch.object(ultra_fast, "_build", return_value={
+                "returncode": 1, "output": "error"}), \
+                patch.object(ultra_fast, "run_probe") as probe:
+            result = ultra_fast._behavior_repair_pass(model,
+                BEHAVIOR_REQUIREMENTS, root, Mock(), failed())
+        self.assertEqual(result["status"], "REVERTED")
+        probe.assert_not_called()
+        self.assertEqual((root / QUESTION_PATH).read_text(encoding="utf-8"),
+            QUESTION_SOURCE)
+
+    def test_no_target_file_costs_no_call(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        target = root / "frontend/src/App.tsx"
+        target.parent.mkdir(parents=True)
+        target.write_text("export default function App() { return null; }",
+            encoding="utf-8")
+        model = RepairModel({})
+        result = ultra_fast._behavior_repair_pass(model, BEHAVIOR_REQUIREMENTS,
+            root, Mock(), failed())
+        self.assertEqual(result["status"], "SKIPPED")
+        self.assertEqual(model.calls, 0)
+
+    def test_the_repair_runs_only_when_enabled(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1"}), \
+                patch.object(ultra_fast, "_behavior_check",
+                    return_value=failed()), \
+                patch.object(ultra_fast, "_behavior_repair_pass") as repair:
+            report = _maybe_behavior_check(Mock(), BEHAVIOR_REQUIREMENTS,
+                Path("x"), root, Mock(), {"status": "GREEN"})
+        self.assertEqual(report["behavior_check"]["status"], "FAIL")
+        self.assertNotIn("behavior_repair", report)
+        repair.assert_not_called()
+
+    def test_an_improved_repair_replaces_the_final_result(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        passed = {"status": "PASS", "steps": [{"name": TAG_STEP, "ok": True}]}
+        with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1",
+                "ULTRA_FAST_BEHAVIOR_REPAIR": "1"}), \
+                patch.object(ultra_fast, "_behavior_check",
+                    return_value=failed()), \
+                patch.object(ultra_fast, "_behavior_repair_pass",
+                    return_value={"status": "IMPROVED", "probe": passed}):
+            report = _maybe_behavior_check(Mock(), BEHAVIOR_REQUIREMENTS,
+                Path("x"), root, Mock(), {"status": "GREEN"})
+        self.assertEqual(report["behavior_check"]["status"], "PASS")
+        self.assertEqual(report["behavior_repair"]["status"], "IMPROVED")
 
 
 class ExperimentToggles(unittest.TestCase):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import yaml
 
 from infrastructure.pipeline.behavior_probe import (REQUIRED, driver_module,
-    probe_config, probe_result, probe_source, run_probe)
+    probe_config, probe_result, probe_source, run_probe, target_files)
 from infrastructure.pipeline.contract import compile_contract
 
 PACK = {"id": "ROOT", "name": "Q&A", "scenarios": [],
@@ -85,6 +85,19 @@ class RunProbe(unittest.TestCase):
             result = run_probe(root, {})
         self.assertEqual(result["status"], "SKIPPED")
         self.assertIn("playwright", result["reason"])
+
+
+class Targets(unittest.TestCase):
+    def test_the_question_post_step_targets_its_page(self):
+        files = {"frontend/src/pages/Question.tsx":
+            'export default function Q() { return (<section role="region" '
+            'aria-label="Question post"><span>x</span></section>); }'}
+        self.assertEqual(target_files(files,
+            ["tags clickable in question post"]),
+            ["frontend/src/pages/Question.tsx"])
+
+    def test_an_unknown_step_has_no_target(self):
+        self.assertEqual(target_files({}, ["mystery step"]), [])
 
 
 class ProbeSyntax(unittest.TestCase):
