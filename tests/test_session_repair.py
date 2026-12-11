@@ -56,13 +56,17 @@ class SessionRepair(unittest.TestCase):
 
     def test_the_pass_is_on_by_default(self):
         model = FakeModel({PATH: FIXED})
+        directory, root = workspace(LEAKY)
         with patch.dict(os.environ, {}, clear=True), \
                 patch.object(ultra_fast, "_build", return_value={
                     "returncode": 0, "output": ""}):
             result = ultra_fast._session_repair_pass(
-                model, Path("x"), {PATH: LEAKY}, _Console())
-        self.assertEqual(result["status"], "IMPROVED")
-        self.assertEqual(model.calls, 1)
+                model, root, {PATH: LEAKY}, _Console())
+        try:
+            self.assertEqual(result["status"], "IMPROVED")
+            self.assertEqual(model.calls, 1)
+        finally:
+            directory.cleanup()
 
     def test_a_clean_application_costs_no_call(self):
         model = FakeModel({PATH: FIXED})
