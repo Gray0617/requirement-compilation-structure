@@ -12,17 +12,35 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
 from pathlib import Path
+import urllib.request
 
-from infrastructure.pipeline.contract import Contract, compile_contract, contract_names
+from infrastructure.pipeline.contract import Contract, compile_contract
 
 REQUIRED = ("Ask Question", "Title", "Body", "Tags", "Post Your Question",
     "Your Answer", "Post Your Answer", "Answers", "Question post")
 
 
+def probe_names(contract: Contract) -> set[str]:
+    """Every name the contract records for the flow.
+
+    Prose extraction can file a real control as a soft name or an example
+    literal (the latest SO pack loses "Post Your Answer" from `controls` this
+    way), so the probe gate counts all rows instead of hard names only.
+    """
+    return {row.name for group in ("pages", "regions", "navs", "controls",
+        "literals", "seeds", "items") for row in getattr(contract, group)}
+
+
 def probe_config(contract: Contract, base_url: str, login: dict,
         display: str) -> dict:
-    names = set(contract_names(contract))
+    names = probe_names(contract)
     missing = [name for name in REQUIRED if name not in names]
     return {"base": base_url, "login": login, "display": display,
         "names": {name: name for name in REQUIRED}, "missing": missing,
@@ -39,8 +57,8 @@ def probe_config(contract: Contract, base_url: str, login: dict,
 
 
 def probe_source(config: dict) -> str:
-    return """const { chromium } = require('playwright');
-const CONFIG = %s;
+    return """const CONFIG = %s;
+const { chromium } = require(CONFIG.playwright || 'playwright');
 
 (async () => {
   const steps = [];
@@ -158,15 +176,131 @@ const CONFIG = %s;
     record('weak password rejected', rejected, formText.slice(0, 140));
 
     console.log(JSON.stringify({ status: steps.every((step) => step.ok)
-      ? 'PASS' : 'FAIL', steps }, null, 1));
+      ? 'PASS' : 'FAIL', steps }));
   } catch (error) {
     console.log(JSON.stringify({ status: 'FAIL', steps,
-      error: String(error).split('\\n')[0] }, null, 1));
+      error: String(error).split('\\n')[0] }));
   } finally {
     await browser.close();
   }
 })().catch((error) => { console.error(String(error)); process.exit(1); });
 """ % json.dumps(config, ensure_ascii=False, indent=1)
+
+
+def driver_module() -> str | None:
+    """The Playwright Node module shipped with the Python package, when present.
+
+    The generated workspace does not depend on Playwright, but the compiler's
+    own Python dependency bundles the same Node driver. Requiring that directory
+    lets the probe run on any built product without an npm install (M21).
+    """
+    try:
+        import playwright
+    except ImportError:
+        return None
+    package = Path(playwright.__file__).resolve().parent / "driver" / "package"
+    return str(package) if (package / "index.js").is_file() else None
+
+
+def probe_result(text: str) -> dict | None:
+    """The last JSON line the probe printed, or None when it printed none."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "status" in value:
+            return value
+    return None
+
+
+def _free_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def _healthy(port: int, process, wait: float = 20.0) -> bool:
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return False
+        for path in ("/api/health", "/"):
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}{path}", timeout=1) as response:
+                    if response.status < 500:
+                        return True
+            except OSError:
+                pass
+        time.sleep(0.2)
+    return False
+
+
+def _stop(process) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def run_probe(output: Path, config: dict, module: str | None = None,
+        timeout: int = 180) -> dict:
+    """Serve the built application on a free port and run the probe against it.
+
+    The probe writes to a throwaway SQLite database, so it never touches the
+    application's own state, and the built files are used as-is. Every
+    precondition failure is a SKIPPED result: this is a diagnostic, never a
+    gate on the generated application.
+    """
+    output = output.resolve()
+    if not (output / "backend/dist/server.js").is_file() \
+            or not (output / "frontend/dist/index.html").is_file():
+        return {"status": "SKIPPED", "reason": "built application missing"}
+    module = module or driver_module()
+    if not module:
+        return {"status": "SKIPPED", "reason": "playwright is not installed"}
+    node = shutil.which("node")
+    if not node:
+        return {"status": "SKIPPED", "reason": "node is not installed"}
+    port = _free_port()
+    with tempfile.TemporaryDirectory(prefix="behavior-probe-") as directory:
+        root = Path(directory)
+        log = root / "server.log"
+        script = root / "behavior_probe.cjs"
+        script.write_text(probe_source({**config, "playwright": module,
+            "base": f"http://127.0.0.1:{port}"}), encoding="utf-8")
+        environment = {**os.environ, "PORT": str(port),
+            "DATABASE_URL": str(root / "probe.db")}
+        stream = log.open("w", encoding="utf-8")
+        server = subprocess.Popen([node, str(output / "backend/dist/server.js")],
+            cwd=output, env=environment, stdout=stream, stderr=subprocess.STDOUT,
+            text=True)
+        try:
+            if not _healthy(port, server):
+                stream.flush()
+                return {"status": "FAIL", "reason": "server did not start",
+                    "output": log.read_text(encoding="utf-8",
+                        errors="replace")[-1200:]}
+            try:
+                completed = subprocess.run([node, str(script)], cwd=output,
+                    env=environment, capture_output=True, text=True,
+                    timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return {"status": "FAIL", "reason": "probe timed out"}
+            result = probe_result(completed.stdout)
+            if result is None:
+                return {"status": "FAIL", "reason": "probe produced no result",
+                    "output": (completed.stdout + completed.stderr)[-1200:]}
+            return result
+        finally:
+            _stop(server)
+            stream.close()
 
 
 def write_probe(contract: Contract, output: Path, base_url: str, login: dict,
@@ -185,12 +319,16 @@ def main() -> int:
     parser.add_argument("--login", required=True, help="email:password")
     parser.add_argument("--display", required=True)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--run", type=Path, metavar="OUTPUT",
+        help="serve this built application and run the probe")
     args = parser.parse_args()
     email, _, password = args.login.partition(":")
     contract = compile_contract(open(args.pack, encoding="utf-8").read(), args.mode)
     config = probe_config(contract, args.base,
         {"email": email, "password": password}, args.display)
-    if args.out:
+    if args.run:
+        print(json.dumps(run_probe(args.run, config), ensure_ascii=False, indent=1))
+    elif args.out:
         target = args.out / "behavior_probe.cjs"
         target.write_text(probe_source(config), encoding="utf-8")
         print(target)

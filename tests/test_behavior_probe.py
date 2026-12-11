@@ -3,11 +3,12 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
-from infrastructure.pipeline.behavior_probe import (REQUIRED, probe_config,
-    probe_source)
+from infrastructure.pipeline.behavior_probe import (REQUIRED, driver_module,
+    probe_config, probe_result, probe_source, run_probe)
 from infrastructure.pipeline.contract import compile_contract
 
 PACK = {"id": "ROOT", "name": "Q&A", "scenarios": [],
@@ -35,11 +36,55 @@ class BehaviorProbe(unittest.TestCase):
     def test_the_source_has_login_publish_and_answer_steps(self):
         source = probe_source(probe_config(contract(), "http://localhost:4321",
             {"email": "member@example.com", "password": "Secret123!"}, "Stack User"))
-        self.assertIn("require('playwright')", source)
+        self.assertIn("require(CONFIG.playwright || 'playwright')", source)
         self.assertIn("member@example.com", source)
         self.assertIn("publish question", source)
         self.assertIn("answer visible in Answers", source)
         self.assertIn("Answer by ", source)
+        self.assertNotIn("}, null, 1)", source)
+
+    def test_a_supplied_module_path_is_embedded(self):
+        source = probe_source({**probe_config(contract(), "http://localhost:4321",
+            {"email": "member@example.com", "password": "Secret123!"}, "Stack User"),
+            "playwright": "/opt/playwright/package"})
+        self.assertIn("/opt/playwright/package", source)
+
+
+class ProbeResult(unittest.TestCase):
+    def test_the_last_json_line_wins(self):
+        output = 'noise\n{"status": "FAIL", "steps": []}\n' \
+            '{"status": "PASS", "steps": [{"name": "login", "ok": true}]}\n'
+        self.assertEqual(probe_result(output)["status"], "PASS")
+
+    def test_no_json_line_is_none(self):
+        self.assertIsNone(probe_result(""))
+
+    def test_the_driver_module_has_an_index(self):
+        module = driver_module()
+        if module:
+            self.assertTrue((Path(module) / "index.js").is_file())
+
+
+class RunProbe(unittest.TestCase):
+    def test_a_missing_build_is_skipped(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        result = run_probe(Path(directory.name), {})
+        self.assertEqual(result["status"], "SKIPPED")
+
+    def test_missing_playwright_is_skipped(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "frontend/dist").mkdir(parents=True)
+        (root / "frontend/dist/index.html").write_text("", encoding="utf-8")
+        (root / "backend/dist").mkdir(parents=True)
+        (root / "backend/dist/server.js").write_text("", encoding="utf-8")
+        with patch("infrastructure.pipeline.behavior_probe.driver_module",
+                return_value=None):
+            result = run_probe(root, {})
+        self.assertEqual(result["status"], "SKIPPED")
+        self.assertIn("playwright", result["reason"])
 
 
 class ProbeSyntax(unittest.TestCase):

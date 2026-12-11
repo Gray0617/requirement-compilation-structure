@@ -16,6 +16,7 @@ from infrastructure.shared.agent.loop import AgentExhausted, run_file_agent
 from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.shared.agent.tools import FileTools
 from infrastructure.shared.models.text import ModelUnavailable, TextModel
+from infrastructure.pipeline import ultra_fast
 from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_budget,
     _chunk_report, _chunks, _domain_chunks, _clause_weights, _median_latency, _merge_allowed, _extended_deadline, _failure_budget, _gap_audit, _maybe_seed_repair,
     _control_labels, _duplicate_controls, _duplicate_pages, _full_context_files,
@@ -37,7 +38,8 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _prose_pack, _strip_prose_rules, INSTRUCTIONS,
     _static_findings, _timeout_action, _valid_files,
     role_contracts_enabled, should_ultra_fast, CONTRACT_FILE,
-    _contract_module_text, _contract_usage)
+    _contract_module_text, _contract_usage, _behavior_check, _maybe_behavior_check,
+    _probe_account)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -1877,6 +1879,80 @@ class RepairScope(unittest.TestCase):
         from infrastructure.pipeline.ultra_fast import _repair_files as repair_files
         files = {"frontend/src/App.tsx": "a"}
         self.assertEqual(repair_files(files, "error in src/nowhere.ts"), files)
+
+
+BEHAVIOR_REQUIREMENTS = '''id: ROOT
+name: Q&A
+scenarios: []
+children: []
+description:
+  text: |
+    "Ask Question"(role=button) opens the editor with "Title"(role=textbox), "Body"(role=textbox), "Tags"(role=textbox) and "Post Your Question"(role=button). "Question post"(role=region) contains "Your Answer"(role=textbox) and "Post Your Answer"(role=button); "Answers"(role=region) lists answers.
+    - verified accounts: {"stack_user": {"email": "stack_user@example.com", "password": "Password123!", "display_name": "Stack User"}}
+'''
+
+
+class BehaviorCheck(unittest.TestCase):
+    def requirements(self):
+        return BEHAVIOR_REQUIREMENTS
+
+    def test_a_seed_account_with_a_display_name_is_used(self):
+        login, display = _probe_account(self.requirements())
+        self.assertEqual(login["email"], "stack_user@example.com")
+        self.assertEqual(login["password"], "Password123!")
+        self.assertEqual(display, "Stack User")
+
+    def test_a_pack_without_the_qa_names_is_skipped(self):
+        text = yaml.safe_dump({"id": "ROOT", "name": "Blog", "scenarios": [],
+            "description": {"text": '"Posts"(role=region) lists posts.'},
+            "children": []})
+        with patch.object(ultra_fast, "run_probe") as probe:
+            result = _behavior_check(text, Path("x"), Mock())
+        self.assertEqual(result["status"], "SKIPPED")
+        self.assertIn("missing", result)
+        probe.assert_not_called()
+
+    def test_the_probe_gets_the_seed_login(self):
+        with patch.object(ultra_fast, "run_probe", return_value={"status": "PASS",
+                "steps": []}) as probe:
+            result = _behavior_check(self.requirements(), Path("x"), Mock())
+        self.assertEqual(result["status"], "PASS")
+        config = probe.call_args[0][1]
+        self.assertEqual(config["login"]["email"], "stack_user@example.com")
+        self.assertEqual(config["display"], "Stack User")
+
+
+class BehaviorReport(unittest.TestCase):
+    def test_the_flag_is_off_by_default(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.dict(os.environ, {}, clear=True):
+            report = _maybe_behavior_check("", Path("x"), Path(directory.name),
+                Mock(), {"status": "GREEN"})
+        self.assertNotIn("behavior_check", report)
+
+    def test_a_pass_is_recorded(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1"}), \
+                patch.object(ultra_fast, "_behavior_check",
+                    return_value={"status": "PASS", "steps": []}):
+            report = _maybe_behavior_check("", Path("x"), root, Mock(),
+                {"status": "GREEN"})
+        self.assertEqual(report["behavior_check"]["status"], "PASS")
+        saved = json.loads((root / "ultra_fast.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["behavior_check"]["status"], "PASS")
+
+    def test_an_incomplete_generation_is_skipped(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1"}), \
+                patch.object(ultra_fast, "_behavior_check") as probe:
+            report = _maybe_behavior_check("", Path("x"), Path(directory.name),
+                Mock(), {"status": "FAILED"})
+        self.assertEqual(report["behavior_check"]["status"], "SKIPPED")
+        probe.assert_not_called()
 
 
 class ExperimentToggles(unittest.TestCase):

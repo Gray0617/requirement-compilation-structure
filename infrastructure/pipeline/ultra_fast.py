@@ -19,6 +19,8 @@ from infrastructure.shared.agent.budgets import ultra_fast_mode
 from infrastructure.shared.models.text import TextModel
 from infrastructure.shared.project.dependencies import install_dependencies
 from infrastructure.stages.frontend.ui.testing import FrontendChecks
+from infrastructure.pipeline.behavior_probe import (REQUIRED, probe_config,
+    probe_names, run_probe)
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
@@ -3523,6 +3525,63 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
     return report
 
 
+def _probe_account(requirements):
+    """A seed account the behaviour probe can sign in as, with its display name."""
+    for account in _seed_accounts(requirements):
+        email, password = account.get("email"), account.get("password")
+        display = account.get("display_name") or account.get("username")
+        if email and password and display:
+            return {"email": str(email), "password": str(password)}, str(display)
+    return None
+
+
+def _behavior_check(requirements, output, console):
+    """Run the pack-derived behaviour probe against the built application (M21).
+
+    It exercises the one flow the contract audit cannot see: sign in, publish a
+    question, answer it, and read the answer back from the Answers region. The
+    probe is rendered from the pack's own names and writes to a temporary
+    database, so a pass proves the built product works end to end without a
+    model call. Results are diagnostic only; nothing here edits or reverts.
+    """
+    contract = compile_contract(requirements, "prose")
+    names = probe_names(contract)
+    missing = [name for name in REQUIRED if name not in names]
+    if missing:
+        return {"status": "SKIPPED", "reason": "pack does not use the Q&A flow",
+            "missing": missing}
+    account = _probe_account(requirements)
+    if account is None:
+        return {"status": "SKIPPED", "reason": "no seed account with a display name"}
+    login, display = account
+    return run_probe(output, probe_config(contract, "", login, display))
+
+
+def _maybe_behavior_check(requirements, output, arc_dir, console, report):
+    """Attach the post-generation behaviour result to the run report."""
+    if not _flag("ULTRA_FAST_BEHAVIOR_CHECK", "0"):
+        return report
+    if report.get("status") not in {"GREEN", "PARTIAL"}:
+        report["behavior_check"] = {"status": "SKIPPED",
+            "reason": "generation did not complete"}
+        save_json(arc_dir / "ultra_fast.json", report)
+        return report
+    try:
+        result = _behavior_check(requirements, output, console)
+    except Exception as error:  # a diagnostic must never fail the generation
+        result = {"status": "SKIPPED", "reason": str(error)[:500]}
+    report["behavior_check"] = result
+    if result.get("status") == "PASS":
+        console.show("Ultra-fast | Behaviour check", "PASS: the full Q&A flow works")
+    elif result.get("status") == "FAIL":
+        failed = [step.get("name", "?") for step in result.get("steps", [])
+            if not step.get("ok")]
+        console.show("Ultra-fast | Behaviour check",
+            "FAIL: " + (", ".join(failed) or result.get("reason", "")))
+    save_json(arc_dir / "ultra_fast.json", report)
+    return report
+
+
 def _resume_state(arc_dir, output, chunked):
     """Return (existing files, completed leaves) for an interrupted chunked pass.
 
@@ -3574,8 +3633,10 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         if report is not None:
             report = _maybe_refine(model, requirements, output, arc_dir, console, report,
                 len(tree.leaves))
-            return _maybe_seed_repair(model, requirements, output, arc_dir, console,
-                report, accounts)
+            report = _maybe_seed_repair(model, requirements, output, arc_dir,
+                console, report, accounts)
+            return _maybe_behavior_check(requirements, output, arc_dir, console,
+                report)
         console.show("Ultra-fast | Switching to 4-leaf continuation groups",
             "The single response either timed out or did not build. Existing files are preserved.")
     else:
@@ -3591,7 +3652,9 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         files, accounts, done)
     report = _maybe_refine(model, requirements, output, arc_dir, console, report,
         len(tree.leaves))
-    return _maybe_seed_repair(model, requirements, output, arc_dir, console, report, accounts)
+    report = _maybe_seed_repair(model, requirements, output, arc_dir, console,
+        report, accounts)
+    return _maybe_behavior_check(requirements, output, arc_dir, console, report)
 
 
 def should_ultra_fast(input_dir: Path) -> bool:
