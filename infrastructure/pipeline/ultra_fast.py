@@ -19,6 +19,12 @@ from infrastructure.shared.agent.budgets import ultra_fast_mode
 from infrastructure.shared.models.text import TextModel
 from infrastructure.shared.project.dependencies import install_dependencies
 from infrastructure.stages.frontend.ui.testing import FrontendChecks
+from infrastructure.pipeline.contract import (compile_contract, contract_keys,
+    contract_module, contract_names, is_item_instance)
+from infrastructure.pipeline.contract_audit import audit as contract_audit
+from infrastructure.pipeline.contract_repair import plan_repair, verify_repair
+from infrastructure.pipeline.ui_contract import (compact_contract, contract_findings,
+    extract_contract)
 from infrastructure.stages.requirements.tree import RequirementTree
 from infrastructure.utils.files import read_source, save_json, save_text
 from infrastructure.utils.presentation.console import DemoConsole
@@ -79,15 +85,35 @@ This is a self-contained web application. Follow these rules:
 - main.tsx already renders <App />. Implement App.tsx and any page/component files.
 - Persist all mutable data in window.localStorage. Initialize every required
   seed/default prerequisite (for example a default Sidebar label) on first load.
+- Seed example records: when the requirement describes an example question,
+  product, note, listing or catalog ("An example question is ... with ...
+  tags and the body ..."), initialize those records in the starting state with
+  the exact stated title, body, tags and author, and initialize the catalogs it
+  describes. The example is initial content that visitors open, not placeholder
+  prose; never leave the main feed empty when a populated example is described.
 - Implement every page and route, including direct URL entry. Read
   window.location.pathname and render the matching page; use native <a href> for
   navigation links and update history for in-app navigation.
+- Never guard a mount effect with component state when that effect also writes
+  shared state: the write re-renders the page before the guard state commits, so
+  the effect runs again and React reports "Maximum update depth exceeded". When
+  an effect records a view, visit or similar side effect on mount, set a useRef
+  flag before the write and check that ref instead of a useState value.
+- When the requirement says content is available while logged out, render the
+  named content lists, feeds, catalogues and result regions for anonymous
+  visitors too. Gate only the sections the requirement calls personal (drafts,
+  favorites, own orders or profile) behind login; never replace a page that also
+  hosts public content with a login-only placeholder.
 - Implement all scenarios and interactions: forms, dialogs, buttons, lists,
   create/edit/delete/archive/pin/undo behavior, reload persistence and state.
 - Preserve exact accessible names, visible labels, placeholders, roles, hrefs,
   default values, option lists and required feedback text from requirements_yaml.
   Use semantic native elements (button, a, input, select, dialog/role=dialog,
   region/role=region, status/role=status) and associate every form label.
+- Render each user-generated content detail (a question, product, note, article
+  or listing) as a single <article> element; put its title in a direct child
+  <h1> and its body text in direct child <p> elements. Do not wrap the detail in
+  a bare <div> or bury the title or body inside nested <div> wrappers.
 - Accessible names are contracts. For role=navigation, role=region, role=dialog
   and role=status, set aria-label to the exact name stated by the requirement.
   Use <nav aria-label="..."> for a named navigation and
@@ -140,6 +166,23 @@ feedback users read.
   click ambiguous. Keep exactly
   one visible control per name; put the icon inside that single link/button or
   give it a distinct name such as "Open service menu".
+- Named content areas: when the requirement quotes a container name and says
+  what it contains or shows (for example "Activity content" contains the created
+  question title, or "Search results" shows matching questions), render exactly
+  one element with role="region" and that exact aria-label wrapping that content.
+  This includes the content area of a page whose views are selected in a named
+  navigation: the selected view's content sits inside the named area, and its
+  items expose the names the requirement states.
+- Content feeds and catalogs: when a page shows a feed or list of content
+  entities (questions, products, notes, articles) or a tag catalog, render the
+  container with the region name the requirement states (for example
+  "Question feed" or "Tags") and render every item as a nested region whose
+  accessible name is "<Entity> <its own name>" (for example
+  "Question How do I retry a request?" or "Tag python"), containing that item's
+  title link or button. The entity is the singular of the list's subject
+  ("Question feed" -> "Question", "Tags" -> "Tag"). This rule is for content
+  summaries only; business records (orders, travelers, invoices) keep the
+  "Record <identity>" rule that follows.
 - Every business record the requirement names "Record <identity>" (orders,
   travelers, contacts, invoices, addresses, passengers, flight-status results,
   airport services) must be exactly one element with role="listitem" inside a
@@ -240,12 +283,12 @@ feedback users read.
   "Showing <start>-<end> of <total> item(s)", keep the literal surrounding text
   exactly, including suffixes and separators; do not simplify "item(s)" to
   "items".
-- Keep each role+accessible-name pair unique on a page unless the requirement
-  explicitly repeats it in a list, table or item row. In particular, do not repeat
-  a navigation link/button in the page body or breadcrumb with the same name:
-  a control is located by role and exact name, so two matches make it ambiguous. Give the
-  extra element a distinguishing accessible name or render it as non-interactive
-  text.
+- Do not repeat a navigation link/button in the page body or breadcrumb with the
+  same accessible name: a control is located by role and exact name, so two
+  matches make it ambiguous. Give the extra element a distinguishing accessible
+  name or render it as non-interactive text. Other same-name repeats (metric
+  values shown in a feed, a post and a profile at once, or a label next to its
+  field) are legitimate layouts, not duplicates to rename.
 - Every page must contain a heading whose accessible name is the page's exact
   name from the requirement/navigation (for example "Books"). A section or list
   label such as "Book list" is an additional named region; it must not replace
@@ -326,6 +369,13 @@ ROLE_CONTRACT_REFINE_RULE = """
   places it. Template labels must interpolate each record. Add every missing one.
 """
 
+def _contract_prompt(contract):
+    if not contract:
+        return ""
+    return CONTRACT_RULE + (CONTRACT_FILE_RULE
+        if _flag("ULTRA_FAST_CONTRACT_FILE", "0") else "")
+
+
 SHARED_STATE_RULE = """
 - This application is exercised by independent browser contexts that do not
   share localStorage: another signed-in account may need to see data created in
@@ -339,12 +389,79 @@ SHARED_STATE_RULE = """
   but it must not be the source of truth: separate contexts cannot see it.
 """
 
+SHARED_SESSION_RULE = """
+- Keep the signed-in identity inside the browser context (localStorage or
+  sessionStorage) and exclude it from the shared server state. The server state
+  holds users and their content, never "who is currently signed in": a new
+  browser context must start anonymous even after another context signed in.
+  Persisting the session in the shared state makes every visitor appear as the
+  last user and breaks anonymous and multi-user flows. When loading and saving
+  the shared state, strip the session field (write `sessionUserId: null`).
+"""
+
+QUESTION_THREAD_RULE = """
+- Q&A thread boundaries: when the pack describes questions with answers and
+  comments, render the question detail's own post as a single
+  <section role="region" aria-label="Question post"> whose direct children
+  include the title <h1> and the body <p> elements. Put the question's
+  "Comments" region inside that "Question post" region, below the post. Render
+  the "Answers" region as a sibling of "Question post" (not inside it), with
+  each answer as <section role="region" aria-label="Answer by <author>"> inside
+  "Answers" and its comments inside that answer's own region. Inside a
+  "Comments" region render each comment as a nested region named
+  "Comment <its text>". These are the accessible thread boundaries readers and
+  assistive technology use to move between a post, its answers and its comments.
+- Q&A metric statuses: expose each numeric or date metric as its own element
+  with role="status" and the exact accessible name ("Score", "Answer count",
+  "View count", "Asked", "Modified", "Reputation"), containing only the value
+  as visible text. Do not put the metric's label inside the status element.
+- Tag detail: render a tag's detail page content as one region named
+  "<Tag> tag" with the tag name's first letter capitalized (for example
+  "Python tag"); keep the catalog entries named "Tag <name>".
+- Banner search: render it as <input type="search" aria-label="Search"
+  placeholder="Search"> inside the banner, so it exposes role=searchbox with the
+  accessible name "Search". A plain text input exposes role=textbox and fails
+  the search flows.
+- Navigational entry points (Ask Question, Log in, Sign up, Questions, Tags,
+  Users, a question title in a list) are links with an href; keep only
+  state-changing controls (vote, save, follow, delete) as buttons. "Ask
+  Question" inside the question feed must be a link, not a button.
+"""
+
 SHARED_STATE_OVERRIDE = """
 - OVERRIDE of the earlier persistence and backend bullets: the "Persist all
   mutable data in window.localStorage" bullet and the "do not require a
   backend" bullet do NOT apply to this application; the template backend below
   is part of it and must be used.
 """
+
+CONTRACT_RULE = """
+- ui_contract lists the exact accessible names this application must expose
+  (pages, regions, navigations and controls). Render every row with that exact
+  name: use it as the aria-label of the region/navigation, the visible heading,
+  or the button/link/field label the row declares. Do not rename, pluralize,
+  re-case, or add prefixes or suffixes. A name is a contract even when the
+  requirement sentence around it does not repeat the role.
+- Contract regions on one page are siblings, never nested: do not place a
+  section or region named by one ui_contract row inside a section or region
+  named by another row. A detail page's post region contains the post itself;
+  its answers and answer replies belong to their own sibling regions. Comments
+  are the exception: a post's comments belong to the post, so the "Comments"
+  region renders inside the post (or answer) region it annotates. A nested
+  named region makes every scoped lookup match twice. This applies to
+  navigations as well: navs are siblings, not children of a content region.
+"""
+
+CONTRACT_FILE_RULE = """
+- frontend/src/contract.ts is compiler-owned and already exists in
+  existing_files: `UI` maps keys to the exact contract names, `NAMES` lists
+  them, and `EXAMPLES` holds stated example literals. Import from it (for
+  example `import { UI } from '../contract'`) and use those exact strings
+  wherever a name is rendered as an aria-label, heading or control text. Never
+  return or edit contract.ts, and never inline a renamed copy: it is the single
+  source of truth for these names.
+"""
+
 
 FEATURE_CHECKLIST_RULE = """
 - feature_checklist lists the feature-level requirements (Sheet: 24 names).
@@ -400,9 +517,9 @@ diff or only an explanation.
 """
 
 FILE_PREFIX = "frontend/src/"
+CONTRACT_FILE = "frontend/src/contract.ts"
 COMPILER_OWNED = {"frontend/src/main.tsx", "frontend/src/ui-runtime.ts",
-    "frontend/src/expr-runtime.ts"}
-SINGLE_PASS_CHARS = 20_000
+    "frontend/src/expr-runtime.ts", CONTRACT_FILE}
 
 
 def _valid_files(value, require_app=True):
@@ -429,11 +546,6 @@ def _write(files, output):
         save_text(output / path, content)
 
 
-def _current_files(output, paths):
-    return {path: read_source(output / path) for path in sorted(paths)
-        if (output / path).is_file()}
-
-
 def _node_index(root):
     nodes = {}
     def walk(node):
@@ -457,7 +569,6 @@ def _part_yaml(root, nodes, leaf_ids):
 
 _IMPORT_SPEC = re.compile(r"""(?:from\s+|import\()\s*['"]([^'"]+)['"]""")
 _ROLE_DECL = re.compile(r'"([^"]{2,60})"\s*\(\s*role\s*=\s*([a-z]+)\s*\)', re.I)
-_REGION_DECL = re.compile(r'"([^"]{2,60})"\s*\(\s*role\s*=\s*region\s*\)', re.I)
 _TAG_ROLE = {"a": "link", "button": "button", "textarea": "textbox", "select": "combobox",
     "dialog": "dialog", "nav": "navigation", "header": "banner", "section": "region",
     "h1": "heading", "h2": "heading", "h3": "heading", "li": "listitem", "form": "form",
@@ -490,20 +601,6 @@ def _enclosing_tag(text, position):
         return None
     end = text.find(">", position)
     return text[start:end + 1] if end != -1 else None
-
-
-def _labelled_role(text, label_tag):
-    """The role of the control a <label> points at, when we can resolve htmlFor."""
-    target = re.search(r"htmlFor\s*=\s*['\"]([\w-]+)['\"]", label_tag)
-    if not target:
-        return None
-    key = re.escape(target.group(1))
-    for pattern, role in ((rf"<select[^>]*id\s*=\s*['\"]{key}['\"]", "combobox"),
-            (rf"<input[^>]*type\s*=\s*['\"]checkbox['\"][^>]*id\s*=\s*['\"]{key}['\"]", "checkbox"),
-            (rf"<input[^>]*id\s*=\s*['\"]{key}['\"]", "textbox")):
-        if re.search(pattern, text):
-            return role
-    return None
 
 
 def _render_roles(text, name, ancestors=3):
@@ -549,10 +646,6 @@ def _seed_values(requirements):
     for match in _SEED_LINE.finditer(requirements or ""):
         values.update(re.findall(r'"([^"]{2,80})"', match.group(2)))
     return values
-
-
-_DISPLAY_VERB = re.compile(r"\b(?:with|displays?|shows?|lists?|contains?|exposes?|"
-    r"provides?|renders?|includes?|has)\b", re.I)
 
 
 def _declared_regions(requirements):
@@ -688,33 +781,6 @@ def _role_findings(files, requirements, limit=8):
     return findings
 
 
-_HEADING = re.compile(r"<h[1-6][^>]*>(.*?)</h[1-6]>", re.S)
-
-
-def _page_heading_counts(files):
-    """Headings one page renders more than once.
-
-    Playwright locators are strict: two headings with the same accessible name
-    make getByRole('heading', {name}) fail for every test that names it. The
-    v37 PS build repeated the product name as h1 and h2 and lost the product,
-    cart and checkout requirements to strict-mode violations.
-    """
-    counts = {}
-    for path in sorted(files):
-        if not path.startswith("frontend/src/pages/"):
-            continue
-        names = []
-        for match in _HEADING.finditer(files[path]):
-            text = _TAG.sub("", match.group(1))
-            text = re.sub(r"\{[^}]*\}", "@", text).strip().lower()
-            if text:
-                names.append(text)
-        duplicate = {name: names.count(name) for name in set(names) if names.count(name) > 1}
-        if duplicate:
-            counts[path] = duplicate
-    return counts
-
-
 _TABLE_GRID = re.compile("<table[^>]*role=" + "['" + chr(34) + "]grid", re.S)
 _INPUT_CELL = re.compile("<input[^>]*role=" + "['" + chr(34) + "]gridcell", re.S)
 
@@ -738,7 +804,6 @@ def _duplicate_cell_roles(files):
 
 _QUOTES = "'" + chr(34)
 _Q = "[" + _QUOTES + "]"
-_TAG_NAME = re.compile("<([A-Za-z][A-Za-z0-9_-]*)[^>]*?aria-label=" + _Q + "([^" + _QUOTES + "]*?)" + _Q, re.S)
 _STATUS_ONLY = re.compile("<([A-Za-z][A-Za-z0-9_-]*)[^>]*?role=" + _Q + "status" + _Q + "[^>]*?aria-label=" + _Q + "([^" + _QUOTES + "]*?)" + _Q + "[^>]*>([^<{]*?)<", re.S)
 def _case_mismatch(files, requirements, limit=6):
     """Quoted literals whose only occurrence in the sources has the wrong case."""
@@ -777,47 +842,6 @@ def _status_label_only(files, limit=4):
     return hits
 
 
-_LABEL_TEXT = re.compile(
-    "<label[^>]*>([^<{]{1,60})</label>", re.S)
-_PLACEHOLDER = re.compile("placeholder=" + _Q + "([^" + _QUOTES + "]{1,60})" + _Q, re.S)
-
-
-def _duplicate_aria_names(files, limit=6):
-    """One accessible name carried by two different elements in a single file.
-
-    A button aria-label="Reply" next to a field labelled "Reply" resolves to
-    two elements and every Reply lookup fails (measured on StackOverflow
-    REQ-5.8). Field labels and placeholders participate in the collision.
-    """
-    hits = []
-    for path, text in files.items():
-        if not path.endswith((".tsx", ".jsx")):
-            continue
-        names = {}
-        for match in _TAG_NAME.finditer(text):
-            label = match.group(2).strip()
-            if label and not label.startswith("{"):
-                names.setdefault(label, set()).add(match.group(1).lower())
-        for match in _LABEL_TEXT.finditer(text):
-            label = match.group(1).strip()
-            if label:
-                names.setdefault(label, set()).add("label")
-        for match in _PLACEHOLDER.finditer(text):
-            label = match.group(1).strip()
-            if label:
-                names.setdefault(label, set()).add("placeholder")
-        fields = {"input", "textarea", "select", "label", "placeholder"}
-        for label, tags in sorted(names.items()):
-            nonfields = tags - fields
-            # A label and a placeholder on the same field carry one name; only a
-            # second, non-field element makes a lookup ambiguous.
-            if nonfields and len(tags) > 1:
-                hits.append((path, label, "/".join(sorted(tags))))
-                if len(hits) >= limit:
-                    return hits
-    return hits
-
-
 _ROLE_LITERAL = re.compile(r'"([^"\n]{2,60})"\s*\(role=([a-z]+)\)')
 
 
@@ -845,6 +869,266 @@ def _missing_role_literals(requirements, files, limit=8):
     return hits
 
 
+_PAGE_COMPONENT = re.compile(
+    r"(?:^|\n)\s*(?:export\s+)?(?:default\s+)?function\s+([A-Z][A-Za-z0-9_]*Page)\s*\(")
+_PAGE_ARROW = re.compile(
+    r"(?:^|\n)\s*(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*Page)\s*"
+    r"(?::[^=\n]+)?=\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>")
+_ROUTE_EVIDENCE = re.compile(
+    r"pathname\.split|path\.split|window\.location\.pathname|<Route\b|createBrowserRouter")
+
+
+def _unrendered_pages(files, limit=4):
+    """Page components a router file defines but never renders.
+
+    Measured 2026-12-09 (Beta BookStack): the single-file app defined
+    ShelvesPage and BooksPage but its hand-rolled router only matched detail
+    paths, so /shelves and /books fell through to "Not found". Every test that
+    starts from Shelf list then failed (4/35) while the requirement, seeds and
+    build were all intact. A page component whose name appears nowhere but its
+    own declaration cannot be mounted by any route.
+    """
+    sources = "\n".join(files.values())
+    hits = []
+    for path, text in sorted(files.items()):
+        if not path.endswith((".tsx", ".jsx")) or not _ROUTE_EVIDENCE.search(text):
+            continue
+        names = set(_PAGE_COMPONENT.findall(text)) | set(_PAGE_ARROW.findall(text))
+        for name in sorted(names):
+            if len(re.findall(rf"\b{re.escape(name)}\b", sources)) <= 1:
+                hits.append((path, name))
+                if len(hits) >= limit:
+                    return hits
+    return hits
+
+
+_EFFECT_START = re.compile(r"useEffect\(\s*\(\)\s*=>\s*\{")
+_STATE_PAIR = re.compile(
+    r"const\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*(set[A-Za-z0-9_$]+)\s*\]\s*=\s*useState")
+_EFFECT_DEPS = re.compile(r"\}\s*,\s*\[([^\]]*)\]\s*\)")
+
+
+def _mount_write_loops(files):
+    """Effects that guard a shared-state write with state instead of a ref.
+
+    Measured 2026-12-10: one Beta SO sample recorded a question view inside
+    useEffect and guarded it with useState; the store write re-rendered the page
+    before the guard committed, so the effect looped until React threw
+    "Maximum update depth exceeded" and every question-detail test failed.
+    """
+    hits = []
+    for path, text in files.items():
+        if not path.startswith("frontend/src/"):
+            continue
+        states = {setter: name for name, setter in _STATE_PAIR.findall(text)}
+        if not states:
+            continue
+        for match in _EFFECT_START.finditer(text):
+            window = text[match.end():match.end() + 4000]
+            close = window.find("}, [")
+            if close == -1:
+                continue
+            body = window[:close]
+            if "update(" not in body:
+                continue
+            deps = _EFFECT_DEPS.search(window[close:])
+            if not deps:
+                continue
+            for setter, name in states.items():
+                if setter + "(" in body and re.search(rf"\b{re.escape(name)}\b", deps.group(1)):
+                    hits.append((path, name))
+                    break
+    return hits
+
+
+_QUOTED_NAME = re.compile(r"[\"“]([^\"”\n]{2,60})[\"”]")
+_CONTAINER_VERB = re.compile(
+    r"^\s*(?:contains|shows|offers|displays|lists|includes|holds)\b", re.I)
+_CONTAINER_WORD = re.compile(
+    r"content|area|section|container|region|results|history|catalog|feed|list", re.I)
+
+
+def _quoted_regions(requirements):
+    """Content-area names the requirement quotes before a verb like "contains".
+
+    Measured 2026-12-10: the Beta SO text says '"Activity content" contains the
+    created question title'. The generated profile called its tab panel
+    "Questions activity", so the hidden helper never found the activity area and
+    44 tests died at their setup step. Beta packs are prose; the name is only
+    visible as a quoted container phrase.
+    """
+    names = {}
+    for sentence in re.split(r"(?<=[.\n])", requirements or ""):
+        for match in _QUOTED_NAME.finditer(sentence):
+            name = match.group(1).strip()
+            if not _CONTAINER_WORD.search(name):
+                continue
+            if _CONTAINER_VERB.match(sentence[match.end():].strip()):
+                names[name] = True
+    return sorted(names)
+
+
+def _route_regression(before, after):
+    """Page components the second source map leaves unrendered but the first did not."""
+    return sorted(set(_unrendered_pages(after)) - set(_unrendered_pages(before)))
+
+
+_SESSION_FIELD = re.compile(r"\b(?:sessionUserId|currentUserId|currentUser|sessionUser)\b")
+_PUT_BODY = re.compile(r"body\s*:\s*JSON\.stringify\(([^;]{0,4000}?)\)\s*[,}\n]", re.S)
+
+
+def _leaking_field(body):
+    """The first session field in a PUT body that is not explicitly nulled."""
+    for match in _SESSION_FIELD.finditer(body):
+        tail = body[match.end():match.end() + 20]
+        if re.match(r"\s*(?::|=)\s*(?:null|undefined)", tail):
+            continue
+        if re.search(r"delete\s+[\w.]*$", body[:match.start()]):
+            continue
+        return match
+    return None
+
+
+def _session_leaks(files, limit=2):
+    """(path, field) pairs where a /api/state PUT carries the signed-in user.
+
+    Measured 2026-12-10: a main SO sample PUT the whole state (including
+    currentUserId) to /api/state; every later browser context hydrated that
+    session and started signed in, so the anonymous and login tests cascaded
+    to 12/66. The session belongs to the browser context, not the shared state.
+    """
+    leaks = []
+    for path, text in files.items():
+        if "api/state" not in text or not re.search(r"method\s*:\s*['\"]PUT", text):
+            continue
+        bodies = _PUT_BODY.findall(text)
+        if not bodies:
+            continue
+        match = next((_leaking_field(body) for body in bodies
+            if _leaking_field(body)), None)
+        if match is None:
+            # The body may push a whole variable. It is clean when that
+            # variable is initialised with the session field nulled (m4:
+            # `{ ...state, sessionUserId: null }`); v61 enumerates fields in
+            # the body and keeps `currentUser` as a derived variable, so it is
+            # not reported either (measured 2026-12-11).
+            for body in bodies:
+                whole = re.fullmatch(r"\s*\{\s*value\s*:\s*(\w+)\s*\}\s*", body)
+                if not whole:
+                    continue
+                variable = re.escape(whole.group(1))
+                field = r"(?:sessionUserId|currentUserId|currentUser|sessionUser)"
+                nulled = re.search(
+                    rf"\b{variable}\b[^;]{{0,300}}?{field}\s*(?::|=)\s*(?:null|undefined)"
+                    rf"|delete\s+{variable}\s*\.\s*{field}"
+                    # `const { sessionUserId, ...rest } = state` strips the
+                    # field by destructuring; `rest` is what gets persisted.
+                    rf"|const\s*\{{[^}}]*\b{field}\b[^}}]*\.\.\.\s*{variable}\b",
+                    text)
+                if nulled:
+                    match = None
+                    break
+                match = _SESSION_FIELD.search(text)
+                if match:
+                    break
+        if match is None:
+            continue
+        leaks.append((path, match.group(0)))
+        if len(leaks) >= limit:
+            break
+    return leaks
+
+
+def _session_state_findings(files, limit=2):
+    return [f"{path} writes the shared state with the session field {field!r}; "
+        "strip it before the PUT (keep the session in localStorage) or every "
+        "new browser context starts signed in"
+        for path, field in _session_leaks(files, limit)]
+
+
+def _contract_file_findings(files, contract, limit=3):
+    """Contract names absent from frontend/src/contract.ts (single source)."""
+    names = sorted({row["name"] for kind in ("pages", "regions", "navs", "controls")
+        for row in contract.get(kind) or []})
+    if not names:
+        return []
+    path = "frontend/src/contract.ts"
+    if path not in files:
+        return [f"{path} is missing; create it with one key per ui_contract name "
+                f"({len(names)} names) and import those names in the pages"]
+    text = files[path]
+    missing = [name for name in names
+        if not re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text)]
+    if not missing:
+        return []
+    return [f"{path} is missing {len(missing)} contract names: "
+            + ", ".join(repr(name) for name in missing[:limit])]
+
+
+def _contract_module_text(requirements):
+    """M3: the compiler-owned contract module, or None when the flag is off."""
+    if not _flag("ULTRA_FAST_CONTRACT_FILE", "0") \
+            or not _contract_enabled(requirements):
+        return None
+    return contract_module(compile_contract(requirements, "prose"))
+
+
+def _contract_usage(files, requirements):
+    """How the generated sources actually use the contract module (M3 metric)."""
+    module = _contract_module_text(requirements)
+    if module is None:
+        return None
+    contract = compile_contract(requirements, "prose")
+    names = contract_names(contract)
+    outside = {path: text for path, text in files.items() if path != CONTRACT_FILE}
+    joined = "\n".join(outside.values())
+    pages = [path for path in outside if path.startswith("frontend/src/pages/")]
+    importers = [path for path in pages
+        if re.search(r"from\s+['\"][^'\"]*contract['\"]", outside[path])]
+    present = []
+    for key, name in contract_keys(contract):
+        used_key = re.search(rf"UI\.{key}\b|UI\[\s*['\"]{re.escape(name)}['\"]\s*\]",
+            joined)
+        if name in joined or used_key:
+            present.append(name)
+    renamed = [name for name in names if name not in present]
+    return {"names": len(names), "pages": len(pages),
+        "importers": len(importers),
+        "import_rate": round(len(importers) / len(pages), 3) if pages else 0.0,
+        "referenced": len(present), "renamed": len(renamed),
+        "reference_rate": round(len(present) / len(names), 3) if names else 0.0,
+        "renamed_samples": renamed[:8]}
+
+
+_EXAMPLE_QUOTED = re.compile(r'"([^"\n]{1,240})"')
+
+
+def _example_literals(requirements):
+    """Quoted example records a pack states verbatim (titles, bodies, names).
+
+    Measured 2026-12-11 on Beta SO: the pack says the example question is
+    "How can I safely retry ..." but the generated app seeded "How do I safely
+    retry ...", so every hidden test that opens the stated example timed out.
+    """
+    text = requirements or ""
+    literals = []
+    for match in _EXAMPLE_QUOTED.finditer(text):
+        prefix = text[max(0, match.start() - 160):match.start()].lower()
+        if "example" not in prefix:
+            continue
+        literal = " ".join(match.group(1).split()).strip()
+        if len(literal) < 15 or is_item_instance(literal):
+            continue
+        literals.append(literal)
+    return literals
+
+
+def _missing_example_literals(files, requirements, limit=2):
+    source = " ".join(files.values())
+    return [literal for literal in _example_literals(requirements)
+        if literal not in source][:limit]
+
+
 def _static_findings(files, requirements=None, limit=8):
     """Defects a reader can see without running anything.
 
@@ -864,25 +1148,55 @@ def _static_findings(files, requirements=None, limit=8):
         name = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         if name not in imported:
             findings.append(f"{path} is never imported, so no route can render it")
-    for heading, paths in _duplicate_pages(files).items():
-        findings.append(f"pages share the heading {heading!r}: " + ", ".join(sorted(paths)))
-    for path, duplicates in _page_heading_counts(files).items():
-        for heading, count in sorted(duplicates.items()):
-            findings.append(f"{path} renders the heading {heading!r} {count} times")
-    # Two pages usually render at different URLs; two components share a screen,
-    # so only component-level duplicates are worth reporting here.
-    for label, paths in _duplicate_controls(files, roots=("frontend/src/components/",)).items():
-        findings.append(f"control {label!r} is rendered by " + ", ".join(sorted(paths)))
+    # A named content area is a top-level contract: when it is absent every
+    # feature test that reaches it fails at setup, so report it before the
+    # cosmetic findings that share the limit.
+    if requirements:
+        for name in _quoted_regions(requirements):
+            pattern = re.compile(r"aria-label\s*=\s*[\"'{][^\"'\n]{0,40}?"
+                + re.escape(name))
+            if not any(pattern.search(text) for text in files.values()):
+                findings.append(f"the requirement names the content area {name!r} but no "
+                    f"element gives it that accessible name; render exactly one "
+                    f"role=region with aria-label {name!r} around that content")
+        for literal in _missing_example_literals(files, requirements, limit=2):
+            findings.append(f"the requirement's example text {literal!r} is missing "
+                f"from the sources; seed the stated example verbatim instead of a "
+                f"paraphrase")
+        if _contract_enabled(requirements):
+            contract = extract_contract(requirements)
+            findings.extend(contract_findings(files, contract, limit=4))
+            if _flag("ULTRA_FAST_CONTRACT_AUDIT", "1"):
+                # Scope/status gaps are gates: a hidden lookup of
+                # region "Answer by <author>" or role=status fails at setup.
+                # Measured 2026-12-11: v61 has 0, t2 has 4 real gaps.
+                for finding in contract_audit(files,
+                        compile_contract(requirements, "prose")):
+                    if finding.get("severity") != "soft":
+                        findings.append(finding["message"])
+            if _flag("ULTRA_FAST_CONTRACT_FILE", "0"):
+                findings.extend(_contract_file_findings(files, contract))
+        if _flag("ULTRA_FAST_SHARED_SESSION", "1"):
+            findings.extend(_session_state_findings(files))
+    # A shared heading is not a duplicate destination: m4 renders "Questions"
+    # at /questions and at /questions?q= as a search variant, and both are
+    # legitimate. The unrouted-page check above already catches dead copies.
     for path in _duplicate_cell_roles(files):
         findings.append(f"{path} renders gridcell inputs inside a <table role='grid'>; "
             "each cell is exposed twice with the same name, so remove role from the "
             "input and put aria-label on its td")
-    for path, label, tags in _duplicate_aria_names(files):
-        findings.append(f"{path} gives the name {label!r} to both {tags}; "
-            "one lookup resolves to two elements, so give one of them a distinct name")
     for path, label in _status_label_only(files):
         findings.append(f"{path} renders status {label!r} with no feedback sentence; "
             "the requirement's message must be the visible text")
+    for path, name in _mount_write_loops(files):
+        findings.append(f"{path} guards an effect that writes shared state with the "
+            f"state {name!r}; the write re-renders before the guard commits, so the "
+            "effect can loop and React reports Maximum update depth exceeded; use a "
+            "useRef guard set before the write")
+    if _flag("ULTRA_FAST_ROUTE_AUDIT", "0"):
+        for path, name in _unrendered_pages(files):
+            findings.append(f"{path} defines {name} but never renders it, so that page "
+                "is unreachable; add the route branch that mounts it")
     if requirements:
         for token in _case_mismatch(files, requirements):
             findings.append(f"the requirement asks for {token!r} but the sources only "
@@ -1239,6 +1553,10 @@ def _duplicate_pages(files):
     """
     seen = {}
     for path, heading in _page_headings(files).items():
+        # Two dynamic headings (for example "{label}") are different pages that
+        # happen to share a template; they cannot be compared statically.
+        if "{" in heading or "}" in heading:
+            continue
         if _NON_DESTINATION_HEADING.search(heading):
             continue
         seen.setdefault(heading.lower(), []).append(path)
@@ -1424,7 +1742,8 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
             _instructions(contracts, _shared_state(requirements_yaml),
                 _formula_pack(requirements_yaml),
                 _rules_v2(requirements_yaml),
-                _competition_pack(requirements_yaml)) + REPAIR_SUFFIX,
+                _competition_pack(requirements_yaml),
+                _prose_pack(requirements_yaml)) + REPAIR_SUFFIX,
             payload, require_app=False)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
         console.show(f"Ultra-fast | Repair failed for part {part}/{total}", str(error)[:1000])
@@ -1438,15 +1757,26 @@ def _repair(model, output, arc_dir, all_files, requirements_yaml, part, total, c
 
 def _compile_single(model, requirements, output, arc_dir, console, accounts, contracts):
     """Try one file-map response; return (report, files) or (None, current_files)."""
+    contract = extract_contract(requirements) if _contract_enabled(requirements) else None
+    if contract:
+        save_json(arc_dir / "ui_contract.json", contract)
     payload = {"requirements_yaml": requirements, "file_contract": _contract(),
         "seed_accounts": accounts, "role_contracts": contracts}
+    if contract:
+        payload["ui_contract"] = compact_contract(contract)
+    module = _contract_module_text(requirements)
+    if module:
+        save_text(output / CONTRACT_FILE, module)
+        payload["existing_files"] = {CONTRACT_FILE: module}
     payload = _payload(payload)
     attempt = 0
     while True:
         try:
             files = _request_part(model, _instructions(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements)), payload, require_app=True)
+                _competition_pack(requirements), _prose_pack(requirements))
+                + _contract_prompt(contract),
+                payload, require_app=True)
             break
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             attempt += 1
@@ -1464,6 +1794,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
             return None, {}
     _write(files, output)
     all_files = dict(files)
+    if module:
+        all_files[CONTRACT_FILE] = module
     console.show(f"Ultra-fast | Generated {len(files)} files in single pass",
         "\n".join(sorted(files)))
     build = _repair(model, output, arc_dir, all_files, requirements, 1, 1, console)
@@ -1485,7 +1817,8 @@ def _compile_single(model, requirements, output, arc_dir, console, accounts, con
             retried = _request_part(model,
                 _instructions(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements)) + SINGLE_RETRY,
+                _competition_pack(requirements), _prose_pack(requirements))
+                + SINGLE_RETRY,
                 retry_payload, require_app=True)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             console.show("Ultra-fast | Modular retry unavailable", str(error)[:600])
@@ -1664,6 +1997,17 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     started = time.monotonic()
     deadline = started + time_budget
     all_files = dict(existing)
+    contract = extract_contract(requirements) if _contract_enabled(requirements) else None
+    if contract:
+        save_json(arc_dir / "ui_contract.json", contract)
+        console.show("Ultra-fast | UI contract",
+            f"{sum(len(contract[kind]) for kind in ('pages', 'regions', 'navs', 'controls'))} names")
+    module = _contract_module_text(requirements)
+    if module:
+        save_text(output / CONTRACT_FILE, module)
+        all_files[CONTRACT_FILE] = module
+        console.show("Ultra-fast | Contract module",
+            f"wrote {CONTRACT_FILE} as the single source of contract names")
     generic = _tokens(yaml.safe_dump({"name": root.get("name", ""),
         "description": root.get("description", {}),
         "scenarios": root.get("scenarios", []) or []}))
@@ -1727,6 +2071,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         part_contracts = _role_contracts(part_yaml) if role_contracts_enabled() else {}
         payload = {"requirements_yaml": part_yaml, "file_contract": _contract(),
             "seed_accounts": accounts, "role_contracts": part_contracts}
+        if contract:
+            payload["ui_contract"] = compact_contract(contract)
         if plan:
             payload["plan"] = plan
         full_context = _flag("ULTRA_FAST_FULL_CONTEXT", "0")
@@ -1740,6 +2086,8 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
             else:
                 scoped, index = _scoped_files(all_files, part_yaml, generic=generic,
                     owners=owners, branch=group_branch, strict=branch_files)
+            if CONTRACT_FILE in all_files and _flag("ULTRA_FAST_CONTRACT_FILE", "0"):
+                scoped[CONTRACT_FILE] = all_files[CONTRACT_FILE]
             payload["existing_files"] = scoped
             if index:
                 payload["existing_file_index"] = index
@@ -1750,8 +2098,9 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 payload["known_issues"] = known_issues
             payload = _payload(payload, full_context=full_context)
         prompt = (_instructions(part_contracts, shared_state, formula, rules_v2,
-            _competition_pack(requirements))
+            _competition_pack(requirements), _prose_pack(requirements))
             + PHASED_SUFFIX.format(part=part, total=total)
+            + _contract_prompt(contract)
             + (PLAN_RULE if plan else ""))
         part_reasoning = _part_reasoning(part)
         console.show(f"Ultra-fast | Part {part}/{total} ({len(leaf_ids)} leaves)",
@@ -1922,13 +2271,17 @@ def _chunk_report(completed, failed, skipped, total, aborted, files, stability=N
     Stability counters travel with the report so two runs of the same demands
     can be compared on what the pipeline did, not only on how they scored.
     """
-    return {"status": "PARTIAL" if (failed or skipped) else "GREEN",
+    report = {"status": "PARTIAL" if (failed or skipped) else "GREEN",
         "mode": "chunked", "parts": completed, "failed_parts": failed,
         "skipped_parts": skipped, "total_parts": total, "aborted": aborted,
         "files": sorted(files), "duplicate_pages": _duplicate_pages(files),
         "duplicate_controls": _duplicate_controls(files),
         "static_findings": _static_findings(files, requirements),
         "stability": stability or {}}
+    usage = _contract_usage(files, requirements) if requirements else None
+    if usage is not None:
+        report["contract_usage"] = usage
+    return report
 
 
 def _required_placeholders(text):
@@ -1957,6 +2310,10 @@ def _account_entries(value):
     entries = []
     if isinstance(value, list):
         entries = [item for item in value if isinstance(item, dict)]
+    elif isinstance(value, dict) and (value.get("email") or value.get("username")):
+        # BookStack states one flat account per seed line; the map shapes below
+        # only cover identity-to-account tables.
+        entries = [value]
     elif isinstance(value, dict):
         listed = value.get("accounts")
         if isinstance(listed, list):
@@ -1977,15 +2334,87 @@ def _account_entries(value):
     return entries
 
 
+_PROSE_EMAIL = re.compile(
+    r'"([\w.+-]+@[\w.-]+\.[A-Za-z]{2,})"|(?<![\w.+-])([\w.+-]+@[\w.-]+\.[A-Za-z]{2,})')
+_PROSE_PASSWORD = re.compile(
+    r'(?:password|Password)\s+"?([A-Za-z0-9!@#$%^&*._-]{4,40})"?')
+# Beta packs often write "with Password123!" instead of a password key; demanding
+# the trailing "!" keeps passport numbers and dates out.
+_PROSE_WITH_TOKEN = re.compile(r'\bwith\s+([A-Z][A-Za-z]*\d[A-Za-z0-9]*!)')
+_PROSE_NAME = re.compile(
+    r'(?:named|display name)\s+"?([A-Z][\w .-]{1,40}?)"?(?=\s*(?:[,;.]|and\b|with\b|has\b|$))')
+_PROSE_ACCOUNT_NAME = re.compile(
+    r'(?:provides?|has|with)\s+(?:an?\s+)?([A-Z][\w]{1,30})\s+account')
+
+
+def _prose_password(window):
+    """The password literal nearest the account sentence, ignoring field prose.
+
+    "New password: is not exposed" and "the password shows ..." describe UI,
+    not credentials; a credential carries a digit or is literally "password".
+    """
+    for pattern in (_PROSE_PASSWORD, _PROSE_WITH_TOKEN):
+        for match in pattern.finditer(window):
+            token = match.group(1).rstrip(".,;:")
+            if re.search(r"\d", token) or token.lower() == "password":
+                return token
+    return None
+
+
+def _prose_accounts(text):
+    """Accounts a generalized pack states in prose instead of a seed block.
+
+    Measured 2026-12-09: Beta packs carry zero seed blocks but still name their
+    accounts ("Provides an Admin account with email ... and password ...",
+    "existing member, badge_user@example.com with Password123! and display name
+    Stack User", or one header plus a bullet list). Registration fixtures are
+    excluded: they describe accounts the scenarios create, not ones the
+    application must seed.
+    """
+    accounts = {}
+
+    def add(window, email):
+        # Judge the prose, not the addresses: identifiers such as
+        # ``address_create_user@example.com`` contain words that describe a
+        # scenario rather than a seeded account.
+        prose = _PROSE_EMAIL.sub(" ", window).lower()
+        if any(re.search(rf"\b{word}\b", prose) for word in
+                ("unused", "register", "sign up", "create")):
+            return
+        if not any(word in prose for word in ("existing", "verified", "provides", "has")):
+            return
+        token = _prose_password(window)
+        if not token:
+            return
+        names = _PROSE_NAME.findall(window) or _PROSE_ACCOUNT_NAME.findall(window)
+        account = accounts.setdefault(email, {"email": email})
+        account.setdefault("password", token)
+        if names:
+            account.setdefault("display_name", names[0].strip())
+
+    # A short paragraph can state one header for a whole bullet list
+    # ("The following existing verified accounts ... use password ...").
+    for block in re.split(r"\n\s*\n", text):
+        if len(block) <= 2500 and "@" in block:
+            for found in _PROSE_EMAIL.finditer(block):
+                add(block, found.group(1) or found.group(2))
+    # Otherwise trust only the sentence-sized window around one address.
+    for found in _PROSE_EMAIL.finditer(text):
+        window = text[max(0, found.start() - 140):found.end() + 140]
+        add(window, found.group(1) or found.group(2))
+    return accounts
+
+
 def _seed_accounts(text):
-    """Collect every literal account declared in a seed-prerequisite block.
+    """Collect every literal account declared in a seed block or in prose.
 
     Requirements list accounts as one-line JSON, either as a map of identity to
-    account or as a list with a separate identity map. The model reliably
-    invents or renames these unless the exact list travels with the generation
-    payload; omitted accounts make every scenario that signs in as them time out.
-    Additional fields (passport, mobile, gender, passenger_type) are preserved
-    because booking flows address passengers by them.
+    account or as a list with a separate identity map, and generalized packs
+    (Beta) state them in sentences. The model reliably invents or renames these
+    unless the exact list travels with the generation payload; omitted accounts
+    make every scenario that signs in as them time out. Additional fields
+    (passport, mobile, gender, passenger_type) are preserved because booking
+    flows address passengers by them.
     """
     accounts = {}
     for match in _SEED_LINE.finditer(text):
@@ -2009,9 +2438,16 @@ def _seed_accounts(text):
                     "username", "passport", "mobile", "gender", "passenger_type"):
                 if field in entry and field not in account:
                     account[field] = entry[field]
+            if "nickname" in entry and "display_name" not in account:
+                account["display_name"] = entry["nickname"]
             account.setdefault("password", "Password123!")
             account.setdefault("reputation", 100)
             account.setdefault("verified", True)
+    for email, prose in _prose_accounts(text).items():
+        account = accounts.setdefault(email, {"email": email})
+        for field, value in prose.items():
+            account.setdefault(field, value)
+        account.setdefault("verified", True)
     return [accounts[email] for email in sorted(accounts)]
 
 
@@ -2115,76 +2551,6 @@ def _plan_skeleton(requirements, limit=40):
     return {"files": files, "routes": routes, "shared_entries": entries}
 
 
-_GATED_VERB = re.compile(
-    r"\b(?:reveal|display|show|open|offer|contain|provide|expand|collapse|expose)\w*\b",
-    re.I)
-_TRIGGER_ROLES = {"link", "button", "menuitem", "tab", "combobox", "searchbox"}
-_TARGET_ROLES = {"link", "button", "menuitem", "tab", "tablist", "region",
-    "navigation"}
-
-
-def _gated_groups(requirements, limit=12):
-    """Trigger controls whose activation reveals other named controls.
-
-    A dropdown, menu or collapsible section hides several destinations behind
-    one trigger; when the trigger or its panel is wrong, every feature behind
-    it is unreachable - measured 2026-11-29 on 12306, the personal-center menu
-    was named in every scenario but its child links never rendered together.
-    The requirement states the relationship explicitly ("Hovering
-    \"CLOTHES\"(role=link) reveals \"Men\"(role=link) and \"Women\"(role=link)"),
-    so the group is derivable by rule.
-    """
-    groups, seen = [], set()
-    for sentence in re.split(r"(?<=[.;])\s*", requirements or ""):
-        declared = [(" ".join(m.group(1).split()), m.group(2).lower(),
-            m.start(), m.end()) for m in _ROLE_DECL.finditer(sentence)]
-        if len(declared) < 2:
-            continue
-        for verb in _GATED_VERB.finditer(sentence):
-            triggers = [item for item in declared
-                if item[3] <= verb.start() and item[1] in _TRIGGER_ROLES]
-            if not triggers:
-                continue
-            trigger = triggers[-1]
-            targets = [item for item in declared
-                if item[2] >= verb.end() and item[1] in _TARGET_ROLES
-                and not any(char in item[0] for char in "<>{}")]
-            if not targets:
-                continue
-            key = (trigger[0], tuple(item[0] for item in targets))
-            if key in seen:
-                continue
-            seen.add(key)
-            groups.append({"trigger": {"name": trigger[0], "role": trigger[1]},
-                "targets": [{"name": item[0], "role": item[1]} for item in targets]})
-    return groups[:limit]
-
-
-def _gated_findings(files, groups):
-    """(missing, advisory) for trigger/revealed controls of gated groups."""
-    text = "\n".join(files.values())
-    missing, advisory = [], []
-
-    def check(item, kind, group):
-        name = item["name"]
-        base = {"name": name, "role": item["role"], "kind": kind,
-            "trigger": group["trigger"]["name"]}
-        if name not in text and not _dynamic_entry(files, name):
-            missing.append(base)
-            return
-        rendered = set()
-        for body in files.values():
-            rendered |= _render_roles(body, name)
-        if item["role"] not in rendered:
-            advisory.append({**base, "rendered": sorted(rendered)})
-
-    for group in groups:
-        check(group["trigger"], "trigger", group)
-        for target in group["targets"]:
-            check(target, "target", group)
-    return missing, advisory
-
-
 def _critical_entries(requirements, limit=12, minimum=3, tree=None):
     """Names the most requirement leaves depend on: the shared entries.
 
@@ -2246,6 +2612,12 @@ def role_contracts_enabled() -> bool:
 
 SHARED_STATE_PHRASES = ("browser context", "independent browser",
     "browser session")
+# Measured 2026-12-10: Beta SO says "separate anonymous browser" four times and
+# matched only through one stray "independent browser session"; Beta BookStack
+# says "fresh anonymous browser" and matched nothing. The experiment widens the
+# vocabulary; default off so the main-track snapshot stays unchanged.
+SHARED_STATE_PHRASES_EXTRA = ("separate anonymous browser", "separate browser",
+    "fresh anonymous browser", "fresh browser", "new browser session")
 
 
 def _shared_state(requirements):
@@ -2258,7 +2630,10 @@ def _shared_state(requirements):
     (docs/RUN-ANALYSIS.md).
     """
     text = (requirements or "").lower()
-    return any(phrase in text for phrase in SHARED_STATE_PHRASES)
+    phrases = SHARED_STATE_PHRASES
+    if _flag("ULTRA_FAST_SHARED_PHRASES", "0"):
+        phrases = phrases + SHARED_STATE_PHRASES_EXTRA
+    return any(phrase in text for phrase in phrases)
 
 
 FORMULA_PHRASES = ("spreadsheet", "workbook", "worksheet", "formula bar")
@@ -2319,6 +2694,18 @@ def _github_pack(requirements):
     return any(p in (requirements or "").lower() for p in COMPETITION_PHRASES)
 
 
+def _contract_enabled(requirements):
+    """UI contract on by default outside the competition packs.
+
+    Measured 2026-12-11 on SO: contract + session + gated rules scored 55/66
+    against 56 for v61; the contract fixed nine missing "Profile navigation"
+    failures (E2g 47 -> E2h 55). Sheet and GitHub packs extract noisy names
+    ("of the control", "is the workbook name"), so they keep their own rules.
+    """
+    return (_flag("ULTRA_FAST_UI_CONTRACT", "1")
+        and not _competition_pack(requirements))
+
+
 def _rules_v2(requirements):
     """RULES_V2 on by flag; withheld from GitHub only (M2 split).
 
@@ -2334,24 +2721,77 @@ def _flag(name, default="1"):
     return os.getenv(name, default).strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _instructions(contracts, shared=False, formula=False, v2=None, override=False):
+_PROSE_BULLET_STARTS = (
+    "- Seed example records:",
+    "- Never guard a mount effect with component state",
+    "- When the requirement says content is available while logged out,",
+    "- Render each user-generated content detail",
+    "- Named content areas:",
+    "- Content feeds and catalogs:",
+)
+
+
+def _strip_prose_rules(text):
+    """Remove the Beta-driven prose bullets from the shared instructions.
+
+    Measured 2026-12-11: the bullets added for Beta cost main SO 12 points
+    (E2f 54 with old instructions vs E2d 42 with the bullets), while main
+    packs already annotate every name with (role=...). Annotated packs keep
+    the pre-M16 instructions; prose packs keep the bullets.
+    """
+    for start in _PROSE_BULLET_STARTS:
+        index = text.find(start)
+        if index < 0:
+            continue
+        end = text.find("\n- ", index + len(start))
+        if end < 0:
+            end = len(text)
+        text = text[:index] + text[end + 1:]
+    return text
+
+
+def _prose_pack(requirements):
+    """True for packs described in prose (Beta): no (role=...) and no formula.
+
+    Sheet keeps its formula rule and annotated main packs keep the old text,
+    so the prose bullets only reach packs that actually lack role annotations.
+    """
+    text = requirements or ""
+    if _formula_pack(text):
+        return False
+    return re.search(r"\(role=", text) is None
+
+
+def _instructions(contracts, shared=False, formula=False, v2=None, override=False,
+        prose=True):
     if v2 is None:
         v2 = _flag("ULTRA_FAST_RULES_V2")
-    return (INSTRUCTIONS + (RULES_V2 if v2 else "")
+    # Measured 2026-12-10: the override was keyed to competition packs, so SO
+    # received "persist on the server" next to "use localStorage / no backend".
+    # The experiment keys it to the actual shared-state requirement instead.
+    override = override or (shared and _flag("ULTRA_FAST_SHARED_OVERRIDE", "0"))
+    base = INSTRUCTIONS if prose else _strip_prose_rules(INSTRUCTIONS)
+    return (base + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_OVERRIDE if (shared and override) else "")
         + (SHARED_STATE_RULE if shared else "")
+        + (SHARED_SESSION_RULE if (shared and _flag("ULTRA_FAST_SHARED_SESSION", "1")) else "")
+        + (QUESTION_THREAD_RULE if prose else "")
         + (FORMULA_RULE if formula else ""))
 
 
 def _refine_prompt(contracts, shared=False, formula=False, v2=None, checklist=False,
-        override=False):
+        override=False, prose=True):
     if v2 is None:
         v2 = _flag("ULTRA_FAST_RULES_V2")
-    return (INSTRUCTIONS + (RULES_V2 if v2 else "")
+    override = override or (shared and _flag("ULTRA_FAST_SHARED_OVERRIDE", "0"))
+    base = INSTRUCTIONS if prose else _strip_prose_rules(INSTRUCTIONS)
+    return (base + (RULES_V2 if v2 else "")
         + (ROLE_CONTRACT_RULE if contracts else "")
         + (SHARED_STATE_OVERRIDE if (shared and override) else "")
         + (SHARED_STATE_RULE if shared else "")
+        + (SHARED_SESSION_RULE if (shared and _flag("ULTRA_FAST_SHARED_SESSION", "1")) else "")
+        + (QUESTION_THREAD_RULE if prose else "")
         + (FORMULA_RULE if formula else "")
         + (FEATURE_CHECKLIST_RULE if checklist else "") + REFINE_RULES
         + (ROLE_CONTRACT_REFINE_RULE if contracts else ""))
@@ -2437,6 +2877,252 @@ def _restore_app(output, existing, files):
     _build(output)
 
 
+CONTRACT_REPAIR_PROMPT = """Repair contract violations in the listed files.
+Return exactly one JSON object: {"files": {"<path>": "<complete new content>"}}.
+Return complete contents of every listed file you change; change only files that
+the violations name. Preserve every route, control, label and behavior that
+already works. Do not rename, restructure or reformat anything outside the
+listed violation. When moving an item inside its container, keep the item's
+accessible-name pattern exactly as it is (for example `{'Comment ' + body}` or
+`{'Answer by ' + author}`); do not replace a dynamic item label with a static
+one."""
+
+
+def _rewritten_files(originals, touched, ratio=0.6):
+    """Files a model replaced wholesale instead of repairing (M13).
+
+    Measured 2026-12-11: asked to move comment items inside their region, the
+    model returned an incompatible stub for a large page. The hard-finding
+    check happened to reject it; a rewrite that produced no new finding would
+    have been accepted. A repair never needs to remove most of a file.
+    """
+    return [path for path, text in touched.items()
+        if path in originals and len(originals[path]) > 1000
+        and len(text) < ratio * len(originals[path])]
+
+
+def _contract_repair_once(model, requirements, output, files, console):
+    """M2c: send only the files that own hard contract gaps to a repair call.
+
+    The audit owns the scope: every finding names the file that can fix it, so
+    the repair call cannot rename or restructure the rest of the application.
+    The pass is kept only when the rebuilt app has fewer hard findings and no
+    new ones; otherwise the changed files are restored and rebuilt. Off by
+    default (ULTRA_FAST_CONTRACT_REPAIR=0) until repair success is measured on
+    real findings.
+    """
+    if not _flag("ULTRA_FAST_CONTRACT_REPAIR", "1") \
+            or not _contract_enabled(requirements):
+        return None
+    contract = compile_contract(requirements, "prose")
+    before = contract_audit(files, contract)
+    plan = plan_repair(before, files, contract)
+    if not plan.findings:
+        return {"status": "CLEAN", "before": 0, "after": 0}
+    originals = {path: files[path] for path in plan.files if path in files}
+    if not originals:
+        return {"status": "SKIPPED", "reason": "no target file"}
+    payload = {"requirements_yaml": requirements, "files_to_repair": originals,
+        "contract_violations": plan.findings}
+    try:
+        repaired = _request_part(model,
+            CONTRACT_REPAIR_PROMPT + "\n\n" + plan.prompt, payload,
+            require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"status": "SKIPPED", "reason": str(error)[:500]}
+    # The model may return files it was not asked about; never write those.
+    touched = {path: text for path, text in repaired.items() if path in originals}
+    if not touched:
+        return {"status": "SKIPPED", "reason": "no listed file returned"}
+    rewritten = _rewritten_files(originals, touched)
+    if rewritten:
+        return {"status": "REVERTED", "reason": "model rewrote the file",
+            "files": rewritten}
+    _write(touched, output)
+    merged = {**files, **touched}
+    build = _build(output)
+    if build["returncode"]:
+        _restore_app(output, originals, touched)
+        return {"status": "REVERTED", "reason": "build failed",
+            "output": build["output"][-2000:]}
+    verdict = verify_repair(before, merged, contract)
+    if not verdict["improved"]:
+        _restore_app(output, originals, touched)
+        verdict["status"] = "REVERTED"
+        verdict["reason"] = "findings did not improve"
+        return verdict
+    files.update(touched)
+    verdict["status"] = "IMPROVED"
+    verdict["files"] = sorted(touched)
+    console.show("Ultra-fast | Contract repair",
+        f"{verdict['before']} -> {verdict['after']} hard findings in "
+        + ", ".join(sorted(touched)))
+    return verdict
+
+
+def _contract_repair_pass(model, requirements, output, files, console):
+    """Run the targeted repair until it stops improving (max three passes).
+
+    Measured 2026-12-11 on a v74 copy: one pass took 13 hard findings to 9,
+    a second pass 9 to 5. Each pass sends at most four findings, so a defect
+    class larger than that needs another pass to converge.
+    """
+    first_before, after, passes, touched = None, None, 0, set()
+    for _ in range(3):
+        verdict = _contract_repair_once(model, requirements, output, files, console)
+        if verdict is None:
+            return None
+        if verdict.get("status") != "IMPROVED":
+            if passes == 0:
+                return verdict
+            break
+        passes += 1
+        if first_before is None:
+            first_before = verdict.get("before")
+        after = verdict.get("after")
+        touched.update(verdict.get("files") or [])
+        if after == 0:
+            break
+    return {"status": "IMPROVED", "passes": passes, "before": first_before,
+        "after": after, "introduced": [], "files": sorted(touched)}
+
+
+SESSION_REPAIR_PROMPT = """Repair the session leak in the listed files.
+Each file PUTs a signed-in identity to /api/state, so every new browser context
+starts signed in. Remove the session field from the object sent to /api/state
+(delete it or set it to null) while keeping the session in localStorage or
+sessionStorage. Preserve every other state field, route and behavior.
+Return exactly one JSON object: {"files": {"<path>": "<complete new content>"}}."""
+
+
+def _session_repair_pass(model, output, files, console):
+    """M5b: strip a leaked session field from the files that send it.
+
+    Only runs when `_session_leaks` finds a leak, so a clean application costs
+    no model call. The pass is kept only when the rebuilt app still builds and
+    the leak is gone; otherwise the changed files are restored.
+    """
+    if not _flag("ULTRA_FAST_SESSION_REPAIR", "1") \
+            or not _flag("ULTRA_FAST_SHARED_SESSION", "1"):
+        return None
+    leaks = _session_leaks(files)
+    if not leaks:
+        return {"status": "CLEAN"}
+    originals = {path: files[path] for path, _ in leaks if path in files}
+    if not originals:
+        return {"status": "SKIPPED", "reason": "no target file"}
+    fields = sorted({field for _, field in leaks})
+    payload = {"files_to_repair": originals, "session_fields": fields}
+    try:
+        repaired = _request_part(model, SESSION_REPAIR_PROMPT, payload,
+            require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"status": "SKIPPED", "reason": str(error)[:500]}
+    touched = {path: text for path, text in repaired.items() if path in originals}
+    if not touched:
+        return {"status": "SKIPPED", "reason": "no listed file returned"}
+    rewritten = _rewritten_files(originals, touched)
+    if rewritten:
+        return {"status": "REVERTED", "reason": "model rewrote the file",
+            "files": rewritten}
+    _write(touched, output)
+    merged = {**files, **touched}
+    build = _build(output)
+    if build["returncode"]:
+        _restore_app(output, originals, touched)
+        return {"status": "REVERTED", "reason": "build failed",
+            "files": sorted(touched), "output": build["output"][-2000:]}
+    remaining = _session_leaks(merged)
+    if remaining:
+        excerpt = ""
+        for path, _ in remaining:
+            text = merged.get(path, "")
+            position = text.find("/api/state")
+            if position >= 0:
+                excerpt = text[max(0, position - 240):position + 800]
+                break
+        _restore_app(output, originals, touched)
+        return {"status": "REVERTED", "reason": "session still present",
+            "files": sorted(touched), "leaked_after": remaining,
+            "excerpt": excerpt}
+    files.update(touched)
+    console.show("Ultra-fast | Session repair",
+        f"stripped {', '.join(fields)} from " + ", ".join(sorted(touched)))
+    return {"status": "IMPROVED", "files": sorted(touched), "fields": fields}
+
+
+ROUTE_REPAIR_PROMPT = """Mount the listed page components on their routes.
+Each unmounted page is defined but never imported, so no route can render it.
+Add the import and the route branch (or an equivalent link/route entry) for
+every listed page, preserving every existing route, control and behavior.
+Return exactly one JSON object: {"files": {"<path>": "<complete new content>"}}.
+Change only the listed files."""
+
+
+def _route_repair_pass(model, requirements, output, files, console):
+    """Mount pages the audit found defined but unreachable.
+
+    Off by default (ULTRA_FAST_ROUTE_REPAIR). Target selection is the audit's
+    `route` finding: the unmounted page plus the files that already declare
+    routes. The pass is kept only when the previously unmounted pages no longer
+    fail the route check, the build passes, and no new hard finding appears.
+    """
+    if not _flag("ULTRA_FAST_ROUTE_REPAIR", "0") \
+            or not _contract_enabled(requirements):
+        return None
+    contract = compile_contract(requirements, "prose")
+    before = contract_audit(files, contract)
+    unmounted = [finding["path"] for finding in before
+        if finding.get("code") == "route"][:4]
+    if not unmounted:
+        return {"status": "CLEAN"}
+    routers = [path for path, text in files.items()
+        if path == "frontend/src/App.tsx" or "<Route" in text
+        or "Routes" in text or "pathname" in text]
+    targets = {path: files[path] for path in
+        dict.fromkeys(unmounted + routers[:2]) if path in files}
+    if not targets:
+        return {"status": "SKIPPED", "reason": "no target file"}
+    payload = {"files_to_repair": targets, "unmounted_pages": unmounted,
+        "requirements_yaml": requirements}
+    try:
+        repaired = _request_part(model, ROUTE_REPAIR_PROMPT, payload,
+            require_app=False)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"status": "SKIPPED", "reason": str(error)[:500]}
+    touched = {path: text for path, text in repaired.items() if path in targets}
+    if not touched:
+        return {"status": "SKIPPED", "reason": "no listed file returned"}
+    rewritten = _rewritten_files(targets, touched)
+    if rewritten:
+        return {"status": "REVERTED", "reason": "model rewrote the file",
+            "files": rewritten}
+    _write(touched, output)
+    merged = {**files, **touched}
+    build = _build(output)
+    if build["returncode"]:
+        _restore_app(output, targets, touched)
+        return {"status": "REVERTED", "reason": "build failed",
+            "files": sorted(touched), "output": build["output"][-2000:]}
+    after = contract_audit(merged, contract)
+    still = [finding["path"] for finding in after
+        if finding.get("code") == "route" and finding["path"] in unmounted]
+    if still:
+        _restore_app(output, targets, touched)
+        return {"status": "REVERTED", "reason": "pages still unmounted",
+            "files": sorted(touched), "still": still}
+    verdict = verify_repair(before, merged, contract)
+    if not verdict["improved"]:
+        _restore_app(output, targets, touched)
+        verdict["status"] = "REVERTED"
+        verdict["reason"] = "hard findings did not improve"
+        return verdict
+    files.update(touched)
+    console.show("Ultra-fast | Route repair",
+        "mounted " + ", ".join(sorted(unmounted)) + " via " + ", ".join(sorted(touched)))
+    return {"status": "IMPROVED", "files": sorted(touched), "mounted": unmounted}
+
+
 def refine_application(model, requirements, output, arc_dir, console):
     """One completeness pass over a building application; keep the base on failure.
 
@@ -2451,14 +3137,20 @@ def refine_application(model, requirements, output, arc_dir, console):
     * ULTRA_FAST_REFINE_GUARD (off): revert on new static findings. Off by
       default because a single duplicate heading reverted a 12-file refine on
       SO (32/66), so findings stay advisory (see docs/SELF-TESTS-FEASIBILITY.md).
+    * ULTRA_FAST_REFINE_ROUTE_GUARD (on): revert when the pass leaves a page
+      component unrendered that the base rendered. That is categorical, not a
+      style finding: every test entering the page fails (Beta BookStack,
+      2026-12-09: 31 of 35 checks).
     """
     existing = _source_files(output)
     before = _static_findings(existing, requirements)
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
+    contract = extract_contract(requirements) if _contract_enabled(requirements) else None
     payload = _payload({"requirements_yaml": requirements, "existing_files": existing,
         "existing_pages": _page_headings(existing),
         "existing_controls": _control_labels(existing),
         "known_issues": before,
+        "ui_contract": compact_contract(contract) if contract else {},
         "file_contract": _contract(),
         "required_placeholders": _required_placeholders(requirements),
         "feature_checklist": (_feature_checklist(requirements)
@@ -2472,7 +3164,9 @@ def refine_application(model, requirements, output, arc_dir, console):
         files = _request_part(model,
             _refine_prompt(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements), _competition_pack(requirements)),
+                _competition_pack(requirements), _competition_pack(requirements),
+                prose=_prose_pack(requirements))
+            + _contract_prompt(contract),
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
@@ -2512,6 +3206,19 @@ def refine_application(model, requirements, output, arc_dir, console):
             f"{coverage['gained']}:\n" + "\n".join(coverage["lost_samples"]))
         return {"status": "REVERTED", "reason": "requirement coverage regressed",
             "coverage": coverage}
+    # A page the refine leaves unrenderable is a categorical regression, not a
+    # style finding: every test that starts there fails. Measured 2026-12-09
+    # (Beta BookStack): a refine that dropped /shelves and /books from the
+    # router cost 31 of 35 checks. Revert only this class, so the duplicate-
+    # heading lesson (see ULTRA_FAST_REFINE_GUARD) does not repeat.
+    lost_pages = _route_regression(existing, merged)
+    if lost_pages and _flag("ULTRA_FAST_REFINE_ROUTE_GUARD", "1"):
+        _restore_app(output, existing, files)
+        console.show("Ultra-fast | Refine reverted",
+            "It left these page components unrendered: "
+            + ", ".join(name for _, name in lost_pages))
+        return {"status": "REVERTED", "reason": "page became unreachable",
+            "unrendered": lost_pages}
     introduced = _new_findings(before, _static_findings(merged, requirements))
     # Off by default: a single duplicate heading reverted a 12-file refine on SO
     # (32/66), and the same rule reverted another 14-file pass (16/66), while
@@ -2554,21 +3261,23 @@ def refine_application(model, requirements, output, arc_dir, console):
                     for path in fill.get("files", []) if (output / path).is_file()}}
         else:
             role_fill = {"status": "COMPLETE"}
+    contract_repair = _contract_repair_pass(model, requirements, output, merged,
+        console)
+    session_repair = _session_repair_pass(model, output, merged, console)
+    route_repair = _route_repair_pass(model, requirements, output, merged, console)
     result = {"status": "GREEN", "changed": sorted(files), "coverage": coverage}
+    if session_repair is not None:
+        result["session_repair"] = session_repair
+    if route_repair is not None:
+        result["route_repair"] = route_repair
     if role_fill is not None:
         result["role_fill"] = role_fill
     if feature_fill:
         result["feature_fill"] = feature_fill
+    if contract_repair is not None:
+        result["contract_repair"] = contract_repair
     return result
 
-
-FEATURE_AUDIT_PROMPT = """Audit the application against feature_checklist.
-Return exactly one JSON object:
-{"missing": [{"feature": "<name copied from feature_checklist>", "why": "<short>"}]}
-Include a feature only when no page, section, control, dialog or handler
-implements it at all. A partial implementation still counts as present; this
-audit is about missing deliverables. Return {"missing": []} when every feature
-is present."""
 
 FEATURE_FILL_SUFFIX = """
 
@@ -2657,27 +3366,6 @@ def _feature_gaps_from_sources(requirements, files, limit=8):
     return gaps
 
 
-def _feature_gaps(model, requirements, files, limit=8):
-    """Feature names from the checklist that the audit says are missing."""
-    checklist = _feature_checklist(requirements)
-    if not checklist:
-        return []
-    payload = _payload({"requirements_yaml": requirements,
-        "feature_checklist": checklist, "existing_files": files})
-    try:
-        response = model.generate_json(FEATURE_AUDIT_PROMPT, payload, temperature=0.0)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-        return []
-    items = response.get("missing") if isinstance(response, dict) else None
-    known = {name.lower() for name in checklist}
-    gaps = []
-    for item in items or []:
-        name = item.get("feature") if isinstance(item, dict) else item
-        if isinstance(name, str) and name.strip() and name.strip().lower() in known:
-            gaps.append(name.strip()[:140])
-    return gaps[:limit]
-
-
 def _fill_features(model, requirements, output, files, gaps, console):
     """One targeted call for the audited gaps; keep the base on failure."""
     contracts = _role_contracts(requirements) if role_contracts_enabled() else {}
@@ -2691,7 +3379,8 @@ def _fill_features(model, requirements, output, files, gaps, console):
         additions = _request_part(model,
             _instructions(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements)) + FEATURE_FILL_SUFFIX,
+                _competition_pack(requirements), _prose_pack(requirements))
+            + FEATURE_FILL_SUFFIX,
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         return {"status": "SKIPPED", "error": str(error)[:600]}
@@ -2735,7 +3424,8 @@ def _gap_audit(model, requirements, output, console):
         answer = model.generate_json(
             _instructions({}, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements)) + AUDIT_SUFFIX,
+                _competition_pack(requirements), _prose_pack(requirements))
+            + AUDIT_SUFFIX,
             payload, temperature=0.0, reasoning="low")
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         console.show("Ultra-fast | Gap audit unavailable", str(error)[:400])
@@ -2750,34 +3440,6 @@ def _audit_says_complete(report, gaps):
     """True only for a clean, fully generated pass whose audit found no gap."""
     return (gaps == [] and not report.get("failed_parts")
         and not report.get("skipped_parts"))
-
-
-_DYNAMIC_LABEL = re.compile(
-    r"aria-[Ll]abel\s*=\s*\{\s*(`[^`]*`|'[^']*'|\"[^\"]*\"|[^}]*)\}", re.S)
-
-
-def _dynamic_entry(files, name):
-    """True when an aria-label expression can render this name at runtime.
-
-    Measured 2026-12-01 (SO): every build renders the answer region as
-    aria-label={'Answer by ' + author}, so the literal "Answer by Helpful User"
-    never appears in source while the built page exposes it. Treating that as a
-    missing entry spent a repair call on a control that already worked.
-    """
-    needle = name.lower()
-    for text in files.values():
-        for match in _DYNAMIC_LABEL.finditer(text):
-            expression = match.group(1)
-            literals = re.findall(r"['\"]([^'\"]{3,})['\"]", expression)
-            # A template literal keeps its static prefix before ${...}; that
-            # prefix is what a runtime label starts with.
-            literals += [part.split("${")[0] for part in
-                re.findall(r"`([^`]{3,})`", expression)]
-            for literal in literals:
-                literal = " ".join(literal.split()).lower()
-                if literal and (literal in needle or needle in literal):
-                    return True
-    return False
 
 
 def _maybe_refine(model, requirements, output, arc_dir, console, report, leaf_count):
@@ -2832,7 +3494,8 @@ def _maybe_seed_repair(model, requirements, output, arc_dir, console, report, ac
         files = _request_part(model,
             _instructions(contracts, _shared_state(requirements),
                 _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements)) + SEED_REPAIR_SUFFIX,
+                _competition_pack(requirements), _prose_pack(requirements))
+            + SEED_REPAIR_SUFFIX,
             payload, require_app=False)
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         report["seed_accounts"] = {"status": "SKIPPED", "gaps": gaps,

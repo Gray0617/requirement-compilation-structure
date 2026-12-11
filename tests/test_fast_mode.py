@@ -26,15 +26,18 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _critical_entries,
     COMPILER_OWNED,
     _plan_skeleton, _compile_single,
-    _branch_map, _gated_groups, _gated_findings,
+    _branch_map,
     _scoped_files,
     _shared_state, _formula_pack, _rules_v2, _duplicate_cell_roles, _feature_checklist,
-    _feature_gaps, _feature_gaps_from_sources, _duplicate_aria_names,
+    _feature_gaps_from_sources,
     _missing_role_literals,
-    _status_label_only, _case_mismatch,
+    _status_label_only, _case_mismatch, _unrendered_pages, _route_regression,
+    _mount_write_loops, _quoted_regions,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
+    _prose_pack, _strip_prose_rules, INSTRUCTIONS,
     _static_findings, _timeout_action, _valid_files,
-    role_contracts_enabled, should_ultra_fast)
+    role_contracts_enabled, should_ultra_fast, CONTRACT_FILE,
+    _contract_module_text, _contract_usage)
 from infrastructure.stages.database.prebuilt import render_table_sql
 
 
@@ -311,6 +314,34 @@ class FormulaRuleTrigger(unittest.TestCase):
         self.assertFalse(_formula_pack(""))
 
 
+class ProseRuleGating(unittest.TestCase):
+    def test_annotated_packs_drop_the_prose_bullets(self):
+        prompt = _instructions({}, shared=False, prose=False)
+        self.assertNotIn("- Seed example records:", prompt)
+        self.assertNotIn("- Named content areas:", prompt)
+        self.assertNotIn("- Content feeds and catalogs:", prompt)
+
+    def test_prose_packs_keep_the_prose_bullets(self):
+        prompt = _instructions({}, shared=False, prose=True)
+        self.assertIn("- Seed example records:", prompt)
+        self.assertIn("- Content feeds and catalogs:", prompt)
+
+    def test_the_gate_uses_annotations_and_formulas(self):
+        self.assertFalse(_prose_pack("A feed region with (role=region) names."))
+        self.assertTrue(_prose_pack("A prose pack that names things in sentences."))
+        self.assertFalse(_prose_pack("A workbook where =SUM(A1:B2) is evaluated."))
+
+    def test_stripping_keeps_the_rest_of_the_instructions(self):
+        stripped = _strip_prose_rules(INSTRUCTIONS)
+        self.assertNotIn("- Named content areas:", stripped)
+        self.assertNotIn("- Render each user-generated content detail", stripped)
+        self.assertIn("- Accessible names are contracts.", stripped)
+
+    def test_prose_packs_get_the_thread_rule(self):
+        self.assertIn("Q&A thread boundaries", _instructions({}, prose=True))
+        self.assertNotIn("Q&A thread boundaries", _instructions({}, prose=False))
+
+
 class FeatureChecklist(unittest.TestCase):
     SHEET = """name: Root
 children:
@@ -333,36 +364,6 @@ children:
 
     def test_a_tree_without_a_feature_level_returns_nothing(self):
         self.assertEqual(_feature_checklist("name: Root\nchildren:\n  - name: Only\n"), [])
-
-
-class FeatureGapAudit(unittest.TestCase):
-    TREE = """name: Root
-children:
-  - name: Module
-    children:
-      - name: Group
-        children:
-          - name: Feature A
-          - name: Feature B
-          - name: Feature C
-          - name: Feature D
-          - name: Feature E
-          - name: Feature F
-          - name: Feature G
-          - name: Feature H
-"""
-
-    def test_only_names_from_the_checklist_survive(self):
-        model = Mock()
-        model.generate_json.return_value = {"missing": [
-            {"feature": "Feature B"}, {"feature": "Invented Feature"}, "Feature D"]}
-        self.assertEqual(_feature_gaps(model, self.TREE, {"a.tsx": "x"}),
-            ["Feature B", "Feature D"])
-
-    def test_a_pack_without_a_checklist_costs_nothing(self):
-        model = Mock()
-        self.assertEqual(_feature_gaps(model, "name: Root", {}), [])
-        model.generate_json.assert_not_called()
 
 
 class FeatureLiteralGaps(unittest.TestCase):
@@ -396,17 +397,6 @@ children:
 
 
 class TextAudits(unittest.TestCase):
-    def test_a_button_and_a_field_sharing_a_name_are_reported(self):
-        text = ("<button aria-label='Reply'>x</button>"
-            "<label>Reply</label><input placeholder='Reply' />")
-        hits = _duplicate_aria_names({"frontend/src/Comments.tsx": text})
-        self.assertEqual([(path, label) for path, label, _ in hits],
-            [("frontend/src/Comments.tsx", "Reply")])
-
-    def test_one_field_with_label_and_placeholder_is_not_a_collision(self):
-        text = "<label>Email</label><input placeholder='Email' />"
-        self.assertEqual(_duplicate_aria_names({"a.tsx": text}), [])
-
     def test_a_status_repeating_its_label_is_reported(self):
         text = "<p role=\"status\" aria-label='Profile update'>Profile update</p>"
         self.assertEqual(_status_label_only({"a.tsx": text}), [("a.tsx", "Profile update")])
@@ -424,10 +414,12 @@ children:
         self.assertIn("cotton", _case_mismatch({"a.tsx": "Cotton"}, requirements))
         self.assertEqual(_case_mismatch({"a.tsx": "cotton"}, requirements), [])
 
-    def test_static_findings_carry_the_audits(self):
+    def test_duplicate_names_are_not_carried_into_findings(self):
+        # A Reply button next to a Reply field is the normal comments layout;
+        # P3's premise (the lookup becomes ambiguous) failed on the real suite.
         findings = _static_findings({"frontend/src/Comments.tsx":
             "<button aria-label='Reply'>x</button><input placeholder='Reply' />"})
-        self.assertTrue(any("Reply" in finding for finding in findings))
+        self.assertFalse(any("Reply" in finding for finding in findings))
 
 
 class DuplicateCellRoles(unittest.TestCase):
@@ -887,6 +879,48 @@ class SeedAccounts(unittest.TestCase):
         self.assertEqual(account["passenger_type"], "Adult")
         self.assertNotIn("display_name", account)
 
+    def test_a_flat_json_account_line_is_read(self):
+        text = ('          - verified account: {"nickname": "BookStack User", '
+            '"email": "bookstack_user@example.com", "password": "Password123!"}')
+        accounts = _seed_accounts(text)
+        self.assertEqual(len(accounts), 1)
+        self.assertEqual(accounts[0]["display_name"], "BookStack User")
+        self.assertEqual(accounts[0]["password"], "Password123!")
+
+    def test_a_generalized_sentence_supplies_the_account(self):
+        text = ('The application provides an Admin account with email '
+            '"admin@example.com" and password "password". Account creation is '
+            'outside scope.')
+        accounts = _seed_accounts(text)
+        self.assertEqual(accounts, [{"email": "admin@example.com",
+            "password": "password", "display_name": "Admin", "verified": True}])
+
+    def test_an_existing_member_sentence_supplies_name_and_password(self):
+        text = ('An existing member, badge_user@example.com with Password123! '
+            'and display name Stack User, has an earned badge.')
+        account = _seed_accounts(text)[0]
+        self.assertEqual(account["password"], "Password123!")
+        self.assertEqual(account["display_name"], "Stack User")
+
+    def test_a_header_and_bullet_list_supply_many_accounts(self):
+        text = ('The following existing verified accounts are named Store User, '
+            'use password ShopPass123! and have birthdate 1995-08-21:\n'
+            '    - checkout_user: checkout@example.com\n'
+            '    - address_create_user: address_create@example.com\n')
+        accounts = _seed_accounts(text)
+        self.assertEqual([account["email"] for account in accounts],
+            ["address_create@example.com", "checkout@example.com"])
+        self.assertTrue(all(account["display_name"] == "Store User"
+            for account in accounts))
+        self.assertTrue(all(account["password"] == "ShopPass123!"
+            for account in accounts))
+
+    def test_registration_fixtures_are_not_seeded(self):
+        text = ('When: Through Register create existing_passport with passport '
+            'P20260002 and email existing_passport@example.com and password '
+            'Password123!. The traveler traveler_new@example.com is unused.')
+        self.assertEqual(_seed_accounts(text), [])
+
     def test_detects_missing_and_misnamed_accounts(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -1006,34 +1040,6 @@ class ModelTimeout(unittest.TestCase):
             model = TextModel()
             self.assertGreater(model.attempts, 1)
             self.assertEqual(model.client.max_retries, 2)
-
-
-class GatedGroups(unittest.TestCase):
-    requirements = ('Hovering or keyboard-focusing and activating "CLOTHES"(role=link) '
-        'reveals "Men"(role=link) and "Women"(role=link).\n'
-        'Registration displays "Nationality"(role=combobox) and "Name"(role=textbox).')
-
-    def test_a_reveal_sentence_names_its_trigger_and_targets(self):
-        groups = _gated_groups(self.requirements)
-        self.assertEqual(groups[0]["trigger"],
-            {"name": "CLOTHES", "role": "link"})
-        self.assertEqual([target["name"] for target in groups[0]["targets"]],
-            ["Men", "Women"])
-
-    def test_form_fields_are_not_gated_targets(self):
-        groups = _gated_groups('Registration displays "Nationality"(role=combobox) '
-            'and "Name"(role=textbox).')
-        self.assertEqual(groups, [])
-
-    def test_findings_report_a_target_that_never_appears(self):
-        from infrastructure.pipeline.ultra_fast import _gated_findings
-        files = {"frontend/src/App.tsx": "<a>CLOTHES</a><a>Men</a>"}
-        groups = [{"trigger": {"name": "CLOTHES", "role": "link"},
-            "targets": [{"name": "Men", "role": "link"},
-                {"name": "Women", "role": "link"}]}]
-        missing, advisory = _gated_findings(files, groups)
-        self.assertEqual([item["name"] for item in missing], ["Women"])
-        self.assertEqual(advisory, [])
 
 
 class BranchFiles(unittest.TestCase):
@@ -1472,6 +1478,58 @@ class PageGuard(unittest.TestCase):
         self.assertTrue(split)
 
 
+class ContractModule(unittest.TestCase):
+    PACK = yaml.safe_dump({"id": "ROOT", "name": "Q&A", "scenarios": [],
+        "description": {"text": (
+            '"Question feed"(role=region) shows "Ask Question"(role=button). '
+            'An example question is "How can I safely retry?"')},
+        "children": []})
+
+    def test_the_flag_off_writes_nothing(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_CONTRACT_FILE": "0"}):
+            self.assertIsNone(_contract_module_text(self.PACK))
+
+    def test_usage_counts_importers_and_renamed_names(self):
+        files = {
+            CONTRACT_FILE: "export const UI = {} as const;",
+            "frontend/src/pages/Feed.tsx":
+                "import { UI } from '../contract'; <h1>Question feed</h1> "
+                "<button>Ask Question</button>",
+            "frontend/src/pages/Home.tsx": "export default function Home(){return <p>Home</p>}"}
+        with patch.dict(os.environ, {"ULTRA_FAST_CONTRACT_FILE": "1"}):
+            usage = _contract_usage(files, self.PACK)
+        self.assertEqual(usage["pages"], 2)
+        self.assertEqual(usage["importers"], 1)
+        self.assertEqual(usage["import_rate"], 0.5)
+        self.assertEqual(usage["referenced"], 2)
+        self.assertEqual(usage["renamed"], 0)
+
+    def test_ui_key_usage_counts_as_a_reference(self):
+        files = {"frontend/src/pages/Feed.tsx":
+            "import { UI } from '../contract'; <h1>{UI.questionFeed}</h1>"
+            "<button>{UI.askQuestion}</button>"}
+        with patch.dict(os.environ, {"ULTRA_FAST_CONTRACT_FILE": "1"}):
+            usage = _contract_usage(files, self.PACK)
+        self.assertEqual(usage["referenced"], 2)
+        self.assertEqual(usage["renamed"], 0)
+        self.assertEqual(usage["reference_rate"], 1.0)
+
+    def test_a_paraphrase_leaves_the_name_renamed(self):
+        files = {
+            "frontend/src/pages/Feed.tsx":
+                "import { UI } from '../contract'; <h1>Question list</h1>"}
+        with patch.dict(os.environ, {"ULTRA_FAST_CONTRACT_FILE": "1"}):
+            usage = _contract_usage(files, self.PACK)
+        self.assertGreater(usage["renamed"], 0)
+        self.assertIn("Question feed", usage["renamed_samples"])
+        self.assertEqual(usage["reference_rate"], 0.0)
+
+    def test_the_contract_file_cannot_be_overwritten(self):
+        files = _valid_files({"files": {
+            CONTRACT_FILE: "malicious", "frontend/src/App.tsx": "app"}})
+        self.assertNotIn(CONTRACT_FILE, files)
+
+
 class StaticFindings(unittest.TestCase):
     def test_unimported_page_is_reported(self):
         files = {"frontend/src/App.tsx": "import Orders from './pages/Orders';",
@@ -1480,31 +1538,267 @@ class StaticFindings(unittest.TestCase):
         self.assertTrue(any("ProfilePage.tsx is never imported" in finding
             for finding in _static_findings(files)))
 
-    def test_a_page_that_repeats_a_heading_is_reported(self):
-        files = {"frontend/src/pages/Product.tsx": "<h1>Shirt</h1><p>x</p><h2>Shirt</h2>"}
-        self.assertTrue(any("renders the heading 'shirt' 2 times" in finding
+    def test_headings_in_separate_components_are_not_reported(self):
+        # Measured 2026-12-11: t2/v61/v74/v76 all render the page title in two
+        # route components of one file (or repeat a dynamic placeholder), so
+        # the duplicate-heading hint was false on every product it fired on.
+        files = {"frontend/src/pages/Profile.tsx":
+            "function Edit(){return <h1>Edit your profile</h1>}"
+            "function View(){return <h1>Edit your profile</h1>}"}
+        self.assertFalse(any("renders the heading" in finding
             for finding in _static_findings(files)))
 
-    def test_duplicate_heading_and_control_are_reported(self):
+    def test_a_container_without_its_items_is_reported(self):
+        requirements = yaml.safe_dump({"id": "ROOT", "name": "Q&A", "children": [],
+            "description": {"text": '"Question feed" and "Answers" are regions.'}})
+        files = {"frontend/src/pages/Question.tsx":
+            "<section role='region' aria-label='Answers'></section>"}
+        findings = " ".join(_static_findings(files, requirements))
+        self.assertIn("Answer by", findings)
+
+    def test_the_contract_audit_can_be_disabled(self):
+        requirements = yaml.safe_dump({"id": "ROOT", "name": "Q&A", "children": [],
+            "description": {"text": '"Question feed" and "Answers" are regions.'}})
+        files = {"frontend/src/pages/Question.tsx":
+            "<section role='region' aria-label='Answers'></section>"}
+        with patch.dict(os.environ, {"ULTRA_FAST_CONTRACT_AUDIT": "0"}):
+            findings = " ".join(_static_findings(files, requirements))
+        self.assertNotIn("Answer by", findings)
+
+    def test_duplicate_page_destinations_stay_in_the_report(self):
+        # The helper still feeds .arc reports and the page guard, but the same
+        # heading is not a prompt finding: /questions and /questions?q= are
+        # different destinations that both render "Questions" (m4).
         files = {
             "frontend/src/pages/A.tsx": "<h1>Personal center</h1>",
-            "frontend/src/pages/B.tsx": "<h1>Personal center</h1>",
-            "frontend/src/components/One.tsx": "<label>Contact mobile</label>",
-            "frontend/src/components/Two.tsx": "<label>Contact mobile</label>"}
-        findings = " ".join(_static_findings(files))
-        self.assertIn("share the heading", findings)
-        self.assertIn("Contact mobile", findings)
+            "frontend/src/pages/B.tsx": "<h1>Personal center</h1>"}
+        self.assertEqual(_duplicate_pages(files),
+            {"personal center": ["frontend/src/pages/A.tsx",
+                "frontend/src/pages/B.tsx"]})
+        self.assertNotIn("share the heading", " ".join(_static_findings(files)))
 
-    def test_page_level_control_duplicates_are_not_reported(self):
+    def test_dynamic_headings_are_not_duplicates(self):
         files = {
-            "frontend/src/pages/Login.tsx": "<label>Verification code</label>",
-            "frontend/src/pages/Register.tsx": "<label>Verification code</label>"}
-        self.assertFalse(any("Verification code" in finding
+            "frontend/src/pages/TagDetail.tsx": "<h1>{label}</h1>",
+            "frontend/src/pages/Tags.tsx": "<h1>{label}</h1>"}
+        self.assertFalse(any("share the heading" in finding
+            for finding in _static_findings(files)))
+
+    def test_component_control_duplicates_are_not_reported(self):
+        # Score / Answer count / View count legitimately appear in the feed,
+        # the post and the profile activity at once; the contract requires
+        # their exact names, so renaming them is a regression.
+        files = {
+            "frontend/src/components/One.tsx": "<label>Score</label>",
+            "frontend/src/components/Two.tsx": "<label>Score</label>"}
+        self.assertFalse(any("Score" in finding
             for finding in _static_findings(files)))
 
     def test_a_clean_application_reports_nothing(self):
         files = {"frontend/src/components/Feed.tsx": "<h1>Feed</h1><label>Search</label>"}
         self.assertEqual(_static_findings(files), [])
+
+
+class RouteAudit(unittest.TestCase):
+    # Shape of the measured Beta BookStack run (2026-12-09): the hand-rolled
+    # router matched only detail paths, so /shelves and /books fell through.
+    beta = {"frontend/src/App.tsx": """\
+function HomePage() { return <main>Home</main>; }
+function ShelvesPage() { return <main><h1>Shelves</h1></main>; }
+function BooksPage() { return <main><h1>Books</h1></main>; }
+export default function App() {
+  const parts = path.split('?')[0].split('/').filter(Boolean);
+  let page = <main><h1>Not found</h1></main>;
+  if (parts.length === 0) { page = <HomePage />; }
+  else if (parts[0] === 'shelves') { if (parts[1] === 'new') { page = <p />; } }
+  return <div>{page}</div>;
+}
+"""}
+
+    def test_pages_a_router_forgets_to_mount_are_reported(self):
+        hits = _unrendered_pages(self.beta)
+        self.assertEqual([name for _, name in hits], ["BooksPage", "ShelvesPage"])
+
+    def test_the_same_router_with_index_branches_is_clean(self):
+        files = {"frontend/src/App.tsx": """\
+function ShelvesPage() { return <main />; }
+function renderRoute(pathname) {
+  const segs = pathname.split('/');
+  if (segs[0] === 'shelves') { if (segs.length === 1) return <ShelvesPage />; }
+  return <p />;
+}
+"""}
+        self.assertEqual(_unrendered_pages(files), [])
+
+    def test_arrow_page_components_participate(self):
+        files = {"frontend/src/App.tsx": """\
+const ShelvesPage = () => <main />;
+function render(pathname) {
+  const segs = pathname.split('/');
+  return segs.length === 1 ? <p /> : <p />;
+}
+"""}
+        self.assertEqual([name for _, name in _unrendered_pages(files)],
+            ["ShelvesPage"])
+
+    def test_components_outside_a_router_file_are_not_audited(self):
+        files = {"frontend/src/pages/Orphan.tsx":
+            "export default function OrphanPage() { return <main />; }"}
+        self.assertEqual(_unrendered_pages(files), [])
+
+    def test_a_refine_that_drops_a_route_is_a_regression(self):
+        before = {"frontend/src/App.tsx": """\
+function ShelvesPage() { return <main />; }
+function render(pathname) {
+  const segs = pathname.split('/');
+  if (segs[0] === 'shelves') {
+    if (segs.length === 1) return <ShelvesPage />;
+  }
+}
+"""}
+        after = {"frontend/src/App.tsx": """\
+function ShelvesPage() { return <main />; }
+function render(pathname) {
+  const segs = pathname.split('/');
+  if (segs[0] === 'shelves') { if (segs.length === 2) return <p />; }
+}
+"""}
+        self.assertEqual([name for _, name in _route_regression(before, after)],
+            ["ShelvesPage"])
+        self.assertEqual(_route_regression(after, before), [])
+
+    def test_the_finding_reaches_static_findings_only_when_enabled(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(any("is unreachable" in finding
+                for finding in _static_findings(self.beta)))
+        with patch.dict(os.environ, {"ULTRA_FAST_ROUTE_AUDIT": "1"}, clear=True):
+            findings = _static_findings(self.beta)
+        self.assertTrue(any("ShelvesPage" in finding and "unreachable" in finding
+            for finding in findings))
+
+
+class MountWriteLoop(unittest.TestCase):
+    # Shape of the measured v72 Beta SO sample (2026-12-10): a question detail
+    # page recorded the view inside useEffect and guarded it with useState; the
+    # store write re-rendered before the guard committed, so React threw
+    # "Maximum update depth exceeded" and every detail test failed.
+    looped = {"frontend/src/pages/Question.tsx": """\
+const [countedId, setCountedId] = useState<string | null>(null);
+useEffect(() => {
+  if (!question || countedId === question.id) return;
+  setCountedId(question.id);
+  void update((draft) => { target.views += 1; });
+}, [question, countedId]);
+"""}
+
+    def test_a_state_guarded_mount_write_is_reported(self):
+        self.assertEqual(_mount_write_loops(self.looped),
+            [("frontend/src/pages/Question.tsx", "countedId")])
+
+    def test_a_ref_guarded_mount_write_is_clean(self):
+        files = {"frontend/src/pages/Question.tsx": """\
+const countedRef = useRef<string | null>(null);
+useEffect(() => {
+  if (!question || countedRef.current === question.id) return;
+  countedRef.current = question.id;
+  void update((draft) => { target.views += 1; });
+}, [question]);
+"""}
+        self.assertEqual(_mount_write_loops(files), [])
+
+    def test_a_state_guard_without_a_store_write_is_clean(self):
+        files = {"frontend/src/pages/Form.tsx": """\
+const [dirty, setDirty] = useState(false);
+useEffect(() => {
+  if (dirty) return;
+  setDirty(true);
+}, [dirty]);
+"""}
+        self.assertEqual(_mount_write_loops(files), [])
+
+    def test_the_finding_names_the_guarding_state(self):
+        findings = _static_findings(self.looped, limit=12)
+        self.assertTrue(any("countedId" in finding and "useRef" in finding
+            for finding in findings), findings)
+
+
+class QuotedRegions(unittest.TestCase):
+    # Beta SO 2026-12-10: the prose names the activity area only as a quoted
+    # container phrase, so the generated profile never gave it that label.
+    prose = ('After publishing, the author opens "Questions" in activity. '
+             '"Activity content" contains "<created question title>"; selecting it opens it.')
+
+    def test_a_quoted_content_area_is_extracted(self):
+        self.assertEqual(_quoted_regions(self.prose), ["Activity content"])
+
+    def test_a_quoted_control_is_not_a_content_area(self):
+        self.assertEqual(_quoted_regions('Clicking "Log in" opens the form.'), [])
+
+    def test_a_missing_quoted_region_is_reported(self):
+        files = {"frontend/src/pages/Profile.tsx":
+            "<section aria-label='Questions activity'>Questions</section>"}
+        findings = _static_findings(files, self.prose, limit=12)
+        self.assertTrue(any("Activity content" in finding and "role=region" in finding
+            for finding in findings), findings)
+
+    def test_a_rendered_quoted_region_is_clean(self):
+        files = {"frontend/src/pages/Profile.tsx":
+            "<section role='region' aria-label='Activity content'>Questions</section>"}
+        findings = _static_findings(files, self.prose, limit=12)
+        self.assertFalse(any("Activity content" in finding for finding in findings), findings)
+
+
+class ExampleLiterals(unittest.TestCase):
+    # Beta SO 2026-12-11: the pack states "How can I safely retry ..." but the
+    # app seeded "How do I safely retry ...", so every example-based test timed out.
+    requirements = ('REQ-1.1 An example question is '
+        '"How can I safely retry an idempotent HTTP request?" with tags.')
+
+    def test_a_paraphrased_example_is_reported(self):
+        files = {"frontend/src/store.ts":
+            "title: 'How do I safely retry an idempotent HTTP request?'"}
+        findings = _static_findings(files, self.requirements, limit=12)
+        self.assertTrue(any("example text" in finding for finding in findings), findings)
+
+    def test_an_exact_example_is_clean(self):
+        files = {"frontend/src/store.ts":
+            "title: 'How can I safely retry an idempotent HTTP request?'"}
+        findings = _static_findings(files, self.requirements, limit=12)
+        self.assertFalse(any("example text" in finding for finding in findings), findings)
+
+
+class SharedStateOverride(unittest.TestCase):
+    beta_text = "A separate anonymous browser opens Sign up using the email."
+
+    def test_override_stays_off_by_default_for_shared_packs(self):
+        with patch.dict(os.environ, {}, clear=True):
+            prompt = _instructions({}, shared=True)
+        self.assertIn("share localStorage", prompt)
+        self.assertNotIn("OVERRIDE of the earlier persistence", prompt)
+
+    def test_override_applies_to_shared_packs_when_enabled(self):
+        with patch.dict(os.environ, {"ULTRA_FAST_SHARED_OVERRIDE": "1"}, clear=True):
+            prompt = _instructions({}, shared=True)
+        self.assertIn("OVERRIDE of the earlier persistence", prompt)
+
+    def test_competition_override_is_unchanged(self):
+        with patch.dict(os.environ, {}, clear=True):
+            prompt = _instructions({}, shared=True, override=True)
+        self.assertIn("OVERRIDE of the earlier persistence", prompt)
+
+    def test_session_rule_is_on_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            prompt = _instructions({}, shared=True)
+        self.assertIn("signed-in identity", prompt)
+        with patch.dict(os.environ, {"ULTRA_FAST_SHARED_SESSION": "0"}, clear=True):
+            prompt = _instructions({}, shared=True)
+        self.assertNotIn("signed-in identity", prompt)
+
+    def test_separate_browser_wording_needs_the_flag(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(_shared_state(self.beta_text))
+        with patch.dict(os.environ, {"ULTRA_FAST_SHARED_PHRASES": "1"}, clear=True):
+            self.assertTrue(_shared_state(self.beta_text))
 
 
 class RoleProbe(unittest.TestCase):
