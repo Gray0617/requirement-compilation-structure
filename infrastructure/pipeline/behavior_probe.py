@@ -47,9 +47,9 @@ const CONFIG = %s;
   const browser = await chromium.launch();
   const page = await browser.newPage();
   const base = CONFIG.base.replace(/\\/$/, '');
-  const record = (name, ok, detail) => {
+  const record = (name, ok, detail, fatal = true) => {
     steps.push({ name, ok, detail: detail || '' });
-    if (!ok) throw new Error(name + ': ' + (detail || 'failed'));
+    if (!ok && fatal) throw new Error(name + ': ' + (detail || 'failed'));
   };
   const action = async (name) => {
     for (const role of ['button', 'link']) {
@@ -129,7 +129,36 @@ const CONFIG = %s;
     const count = await mine.count();
     record('answer visible in Answers', count > 0,
       'Answer by ' + CONFIG.display + ' regions: ' + count);
-    console.log(JSON.stringify({ status: 'PASS', steps }, null, 1));
+
+    const postRegion = page.getByRole('region',
+      { name: CONFIG.names['Question post'], exact: true }).first();
+    const missingTags = [];
+    for (const raw of CONFIG.tags.split(',')) {
+      const tag = raw.trim();
+      if (!tag) continue;
+      const button = postRegion.getByRole('button', { name: tag, exact: true });
+      const link = postRegion.getByRole('link', { name: tag, exact: true });
+      if (!(await button.count()) && !(await link.count())) missingTags.push(tag);
+    }
+    record('tags clickable in question post', missingTags.length === 0,
+      'missing: ' + missingTags.join(','), false);
+
+    await page.goto(base + '/signup', { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await page.waitForTimeout(600);
+    const form = page.getByRole('region', { name: 'Sign up', exact: true });
+    const weakEmail = 'probe_weak+' + Date.now() + '@example.com';
+    await form.getByLabel('Email', { exact: true }).first().fill(weakEmail);
+    await form.getByLabel('Password', { exact: true }).first().fill('short');
+    await form.getByRole('button', { name: 'Sign up', exact: true }).first().click();
+    await page.waitForTimeout(600);
+    const formText = (await form.innerText()).replace(/\\s+/g, ' ');
+    const bannerText = await page.getByRole('banner').innerText().catch(() => '');
+    const rejected = /(?:minimum|at least)\\s+(?:8|eight)\\s+characters|too short/i
+      .test(formText) && !bannerText.includes(weakEmail);
+    record('weak password rejected', rejected, formText.slice(0, 140));
+
+    console.log(JSON.stringify({ status: steps.every((step) => step.ok)
+      ? 'PASS' : 'FAIL', steps }, null, 1));
   } catch (error) {
     console.log(JSON.stringify({ status: 'FAIL', steps,
       error: String(error).split('\\n')[0] }, null, 1));
