@@ -6,7 +6,7 @@ components. Prompts and design records live in ui/design.py."""
 
 import json
 
-from infrastructure.stages.frontend.ui.design import INSTRUCTIONS, apply_proposal, empty_design, page_elements, normalize_design, page_context, UIResponseError, data_symbols
+from infrastructure.stages.frontend.ui.design import INSTRUCTIONS, apply_proposal, empty_design, normalize_design, page_context, UIResponseError, data_symbols
 from infrastructure.stages.frontend.ui.contract import ObservableContractError, contract_gaps, observable_contract
 from infrastructure.stages.frontend.ui.proposals import INSTRUCTIONS as EXAMPLE_INSTRUCTIONS
 from infrastructure.shared.rag.pages import PageRetriever

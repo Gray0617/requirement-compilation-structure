@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from infrastructure.stages.backend.context import load_context, requirement_context, api_requirement_uses
+from infrastructure.stages.backend.context import load_context, requirement_context
 from infrastructure.stages.database.obligations.records import check_symbols
 from infrastructure.stages.backend.primitives import apply_decomposition, validate_design
 from infrastructure.shared.models.text import TextModel

@@ -279,20 +279,6 @@ def _count_call(usage, elapsed, failed=False):
             stats[key + " reports"] = stats.get(key + " reports", 0) + 1
 
 
-def show_call_totals():
-    """Summarize this stage's SDK calls; cached input is a subset of input."""
-    stats = (session_info() or {}).get("model_stats", {})
-    if not stats:
-        return
-    view = table("Stage model calls", "Value", "Usage availability")
-    view.add_row(text("Calls / failed"), text(f"{stats['calls']} / {stats['failed']}"), text("SDK calls; time includes retries"))
-    view.add_row(text("Total round-trip time"), text(f"{stats['seconds']:.2f} s"), text("sum of calls"))
-    for key in ("Input", "Cached input", "Output", "Reasoning", "Non-reasoning output", "Total"):
-        view.add_row(text(key), text(f"{stats[key]:,}" if key in stats else "unavailable"),
-            text(f"reported in {stats.get(key + ' reports', 0)}/{stats['calls']} calls"))
-    show_panel("Stage model usage | reported counts only", view, tone="output")
-
-
 def invoke(client, arguments: dict):
     """Audit one SDK call and show a static waiting message until it returns."""
     call_id = uuid4().hex
