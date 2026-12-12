@@ -3662,7 +3662,7 @@ def _maybe_behavior_check(model, requirements, output, arc_dir, console, report)
     On a FAIL, an opt-in targeted repair pass (M18c) tries to fix the files that
     own the failed steps and keeps the change only when the probe improves.
     """
-    if not _flag("ULTRA_FAST_BEHAVIOR_CHECK", "0"):
+    if not _flag("ULTRA_FAST_BEHAVIOR_CHECK", "1"):
         return report
     if report.get("status") not in {"GREEN", "PARTIAL"}:
         report["behavior_check"] = {"status": "SKIPPED",
@@ -3674,7 +3674,7 @@ def _maybe_behavior_check(model, requirements, output, arc_dir, console, report)
     except Exception as error:  # a diagnostic must never fail the generation
         result = {"status": "SKIPPED", "reason": str(error)[:500]}
     if result.get("status") == "FAIL" \
-            and _flag("ULTRA_FAST_BEHAVIOR_REPAIR", "0"):
+            and _flag("ULTRA_FAST_BEHAVIOR_REPAIR", "1"):
         try:
             repair = _behavior_repair_pass(model, requirements, output, console,
                 result)

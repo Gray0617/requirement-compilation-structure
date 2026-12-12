@@ -1923,13 +1923,15 @@ class BehaviorCheck(unittest.TestCase):
 
 
 class BehaviorReport(unittest.TestCase):
-    def test_the_flag_is_off_by_default(self):
+    def test_the_check_is_on_by_default(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(ultra_fast, "_behavior_check",
+                    return_value={"status": "PASS", "steps": []}):
             report = _maybe_behavior_check(Mock(), "", Path("x"),
                 Path(directory.name), Mock(), {"status": "GREEN"})
-        self.assertNotIn("behavior_check", report)
+        self.assertEqual(report["behavior_check"]["status"], "PASS")
 
     def test_a_pass_is_recorded(self):
         directory = TemporaryDirectory()
@@ -2111,11 +2113,12 @@ class BehaviorRepair(unittest.TestCase):
         self.assertEqual(result["status"], "SKIPPED")
         self.assertEqual(model.calls, 0)
 
-    def test_the_repair_runs_only_when_enabled(self):
+    def test_the_repair_can_be_switched_off(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1"}), \
+        with patch.dict(os.environ, {"ULTRA_FAST_BEHAVIOR_CHECK": "1",
+                "ULTRA_FAST_BEHAVIOR_REPAIR": "0"}), \
                 patch.object(ultra_fast, "_behavior_check",
                     return_value=failed()), \
                 patch.object(ultra_fast, "_behavior_repair_pass") as repair:
