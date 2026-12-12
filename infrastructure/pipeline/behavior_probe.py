@@ -64,8 +64,9 @@ STEP_RULES = {
         "must be a button or link whose accessible name is the tag text, not "
         "plain span text.",
     "weak password rejected": "A password shorter than the minimum must be "
-        "rejected with a visible minimum-length message and must not create "
-        "the account.",
+        "rejected with a visible message containing \"minimum 8 characters\" "
+        "or \"at least 8 characters\" (the digit form the acceptance suite "
+        "checks) and must not create the account.",
 }
 
 
@@ -262,7 +263,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     await page.waitForTimeout(600);
     const formText = (await form.innerText()).replace(/\\s+/g, ' ');
     const bannerText = await page.getByRole('banner').innerText().catch(() => '');
-    const rejected = /(?:minimum|at least)\\s+(?:of\\s+)?(?:8|eight)\\s*(?:\\(\\s*8\\s*\\)\\s*)?characters|too short/i
+    const rejected = /(?:minimum|at least) 8 characters/i
       .test(formText) && !bannerText.includes(weakEmail);
     record('weak password rejected', rejected, formText.slice(0, 140));
 
