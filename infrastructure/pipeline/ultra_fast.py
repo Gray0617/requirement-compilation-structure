@@ -19,8 +19,8 @@ from infrastructure.shared.agent.budgets import ultra_fast_mode
 from infrastructure.shared.models.text import TextModel
 from infrastructure.shared.project.dependencies import install_dependencies
 from infrastructure.stages.frontend.ui.testing import FrontendChecks
-from infrastructure.pipeline.behavior_probe import (REQUIRED, STEP_RULES,
-    probe_config, probe_names, run_probe, target_files)
+from infrastructure.pipeline.behavior_probe import (STEP_RULES, probe_config,
+    probe_missing, run_probe, target_files)
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
@@ -3542,8 +3542,7 @@ def _probe_account(requirements):
 def _probe_plan(requirements):
     """(config, None) for a Q&A pack with a usable seed account, else (None, skip)."""
     contract = compile_contract(requirements, "prose")
-    names = probe_names(contract)
-    missing = [name for name in REQUIRED if name not in names]
+    missing = probe_missing(contract)
     if missing:
         return None, {"status": "SKIPPED",
             "reason": "pack does not use the Q&A flow", "missing": missing}
