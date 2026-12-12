@@ -185,6 +185,11 @@ feedback users read.
   ("Question feed" -> "Question", "Tags" -> "Tag"). This rule is for content
   summaries only; business records (orders, travelers, invoices) keep the
   "Record <identity>" rule that follows.
+- Every question summary in a feed must show its metadata as visible text
+  containing the words "votes", "answers" and "views" (for example
+  "70 votes", "42 answers", "1,024 views"). Bare numbers, or a metric exposed
+  only through aria-label/role=status, do not satisfy tests that assert the
+  summary's visible text.
 - Every business record the requirement names "Record <identity>" (orders,
   travelers, contacts, invoices, addresses, passengers, flight-status results,
   airport services) must be exactly one element with role="listitem" inside a

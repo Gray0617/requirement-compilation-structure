@@ -473,6 +473,9 @@ class RulesV2Gate(unittest.TestCase):
         finally:
             os.environ["ULTRA_FAST_RULES_V2"] = "1"
 
+    def test_feed_summaries_show_metadata_words(self):
+        self.assertIn('"votes", "answers" and "views"', ultra_fast.INSTRUCTIONS)
+
     def test_a_password_length_message_uses_the_digit_form(self):
         os.environ["ULTRA_FAST_RULES_V2"] = "1"
         self.assertTrue(_rules_v2("Users ask questions and post answers."))
