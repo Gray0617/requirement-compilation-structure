@@ -3552,7 +3552,7 @@ def _probe_plan(requirements):
 
 
 def _behavior_check(requirements, output):
-    """Run the pack-derived behaviour probe against the built application (M21).
+    """Run the pack-derived behaviour probe against the built application (M18b).
 
     It exercises the one flow the contract audit cannot see: sign in, publish a
     question, answer it, and read the answer back from the Answers region. The
@@ -3588,7 +3588,7 @@ def _behavior_repair_pass(model, requirements, output, console, before):
 
     The probe is the oracle: the pass is kept only when the failed-step set
     shrinks and no new step fails. Any build error, missing probe result or
-    unchanged failure restores the original files and rebuilds (M22).
+    unchanged failure restores the original files and rebuilds (M18c).
     """
     failed = [step for step in before.get("steps", []) if not step.get("ok")]
     if not failed:
@@ -3659,7 +3659,7 @@ def _behavior_repair_pass(model, requirements, output, console, before):
 def _maybe_behavior_check(model, requirements, output, arc_dir, console, report):
     """Attach the post-generation behaviour result to the run report.
 
-    On a FAIL, an opt-in targeted repair pass (M22) tries to fix the files that
+    On a FAIL, an opt-in targeted repair pass (M18c) tries to fix the files that
     own the failed steps and keeps the change only when the probe improves.
     """
     if not _flag("ULTRA_FAST_BEHAVIOR_CHECK", "0"):
