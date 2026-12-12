@@ -301,6 +301,12 @@ feedback users read.
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
+- Render the page's identity heading exactly once. A detail page must not
+  expose the same accessible heading name twice (for example the question
+  title in the page heading and again in a nested component), because
+  getByRole('heading', { name }) then resolves to two elements and fails in
+  strict mode. Put additional labels for the same content in a region
+  aria-label or plain text, not a second heading.
 - A result, order or passenger table renders exactly one row per record, and
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
@@ -310,11 +316,12 @@ feedback users read.
   supplied field exactly (email, username, password, display_name, reputation,
   verified, passport, mobile, gender, passenger_type). Never rename, merge or omit
   an account, and sign in using those exact credentials.
-- The signed-in account control in the banner/header must expose the account's
-  display_name as its accessible name when the requirement does not state a name
-  for that control. Never replace that name with the email. If the requirement
-  states an explicit accessible name (for example "My account"(role=button)),
-  use that exact name instead.
+- The signed-in account control in the banner/header exposes the account's
+  display_name as its accessible name when the account has one, and the
+  registered email when a freshly registered account has no display name.
+  Never show the email for an account that has a display name. If the
+  requirement states an explicit accessible name (for example
+  "My account"(role=button)), use that exact name instead.
 - The global searchbox belongs inside the same banner element that renders the
   logo, the account control and the main navigation. Render it as a descendant
   of that <header>/role="banner" element, never as a sibling of it, and never

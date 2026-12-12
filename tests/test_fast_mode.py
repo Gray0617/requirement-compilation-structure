@@ -473,6 +473,13 @@ class RulesV2Gate(unittest.TestCase):
         finally:
             os.environ["ULTRA_FAST_RULES_V2"] = "1"
 
+    def test_the_profile_action_covers_accounts_without_a_display_name(self):
+        self.assertIn("registered email when a freshly registered account",
+            ultra_fast.INSTRUCTIONS)
+
+    def test_the_page_heading_is_rendered_once(self):
+        self.assertIn("not a second heading", ultra_fast.INSTRUCTIONS)
+
     def test_feed_summaries_show_metadata_words(self):
         self.assertIn('"votes", "answers" and "views"', ultra_fast.INSTRUCTIONS)
 
