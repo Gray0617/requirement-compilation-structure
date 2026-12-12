@@ -43,6 +43,8 @@ class BehaviorProbe(unittest.TestCase):
         self.assertIn("Answer by ", source)
         self.assertIn("stage = 'publish question'", source)
         self.assertIn("step.name === stage", source)
+        self.assertIn("Log in control not found in the login form", source)
+        self.assertIn("signed-in state not visible", source)
         self.assertNotIn("}, null, 1)", source)
 
     def test_a_supplied_module_path_is_embedded(self):
@@ -100,6 +102,16 @@ class Targets(unittest.TestCase):
 
     def test_an_unknown_step_has_no_target(self):
         self.assertEqual(target_files({}, ["mystery step"]), [])
+
+    def test_the_file_with_the_most_controls_ranks_first(self):
+        files = {
+            "frontend/src/pages/Archives.tsx":
+                "<h1>Title</h1><p>Archive</p>",
+            "frontend/src/pages/Editor.tsx":
+                "const a = 'Title'; const b = 'Body'; "
+                "const c = 'Post Your Question';"}
+        self.assertEqual(target_files(files, ["publish question"])[0],
+            "frontend/src/pages/Editor.tsx")
 
 
 class ProbeSyntax(unittest.TestCase):

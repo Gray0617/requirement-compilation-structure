@@ -51,8 +51,9 @@ STEP_TARGETS = {
 }
 
 STEP_RULES = {
-    "login": "Signing in with the seed email and password must succeed and "
-        "leave a signed-in session.",
+    "login": "The Log in region must contain a control named \"Log in\" "
+        "(button or link) that submits the form; signing in with the seed email "
+        "and password must succeed and leave a signed-in session.",
     "publish question": "Ask Question must open an editor containing Title, "
         "Body and Tags; submitting Post Your Question must create the question.",
     "open question": "The published question must be linked from the home "
@@ -80,18 +81,23 @@ def target_files(files: dict[str, str], steps, limit: int = 3) -> list[str]:
         wanted.update(STEP_TARGETS.get(step, ()))
     if not wanted:
         return []
-    paths: list[str] = []
+    hits: dict[str, set[str]] = {}
     for element in scan_elements(files):
-        if element.exact and element.label in wanted \
-                and element.path not in paths:
-            paths.append(element.path)
+        if element.exact and element.label in wanted:
+            hits.setdefault(element.path, set()).add(element.label)
     for path, text in sorted(files.items()):
-        if path in paths or not path.endswith((".tsx", ".jsx")):
+        if not path.endswith((".tsx", ".jsx")):
             continue
-        if any(f">{name}<" in text or f'"{name}"' in text
-                or f"'{name}'" in text for name in wanted):
-            paths.append(path)
-    return paths[:limit]
+        found = hits.setdefault(path, set())
+        for name in wanted - found:
+            if f">{name}<" in text or f'"{name}"' in text \
+                    or f"'{name}'" in text:
+                found.add(name)
+    # A generic label like "Title" also matches profile pages; the file that
+    # owns the most controls of the flow is the one worth repairing.
+    ranked = sorted((path for path, names in hits.items() if names),
+        key=lambda path: (-len(hits[path]), path))
+    return ranked[:limit]
 
 
 def probe_config(contract: Contract, base_url: str, login: dict,
@@ -156,8 +162,30 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     }
     await page.locator('input[type="password"]').first()
       .fill(CONFIG.login.password);
-    await (await action('Log in')).click();
-    await page.waitForTimeout(800);
+    const loginRegion = page.getByRole('region', { name: 'Log in', exact: true });
+    const main = page.getByRole('main');
+    const loginForm = (await loginRegion.count()) ? loginRegion.first()
+      : ((await main.count()) ? main.first() : page);
+    let submit = loginForm.getByRole('button', { name: 'Log in', exact: true });
+    if (!(await submit.count())) {
+      submit = loginForm.getByRole('link', { name: 'Log in', exact: true });
+    }
+    if (!(await submit.count())) {
+      throw new Error('Log in control not found in the login form');
+    }
+    await submit.first().click();
+    await page.waitForTimeout(1000);
+    const profile = page.getByRole('button', { name: CONFIG.display, exact: true })
+      .or(page.getByRole('link', { name: CONFIG.display, exact: true }));
+    const signedIn = (await profile.count()) > 0
+      || (await page.getByRole('button', { name: 'Log out', exact: true }).count()) > 0
+      || (await page.getByRole('button', { name: 'Sign out', exact: true }).count()) > 0;
+    if (!signedIn) {
+      const alerts = await page.locator('[role="alert"]')
+        .allInnerTexts().catch(() => []);
+      throw new Error('signed-in state not visible; '
+        + (alerts.join('; ') || 'no alert'));
+    }
     record('login', true);
 
     stage = 'publish question';
@@ -261,7 +289,7 @@ def driver_module() -> str | None:
 
     The generated workspace does not depend on Playwright, but the compiler's
     own Python dependency bundles the same Node driver. Requiring that directory
-    lets the probe run on any built product without an npm install (M21).
+    lets the probe run on any built product without an npm install (M18b).
     """
     try:
         import playwright
