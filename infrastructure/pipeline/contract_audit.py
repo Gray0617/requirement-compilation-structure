@@ -207,13 +207,18 @@ def audit(files: dict[str, str], contract: Contract) -> list[dict]:
             if element.exact and element.label == container]
         if not holders:
             continue
+        # A soft container (prose mode) is itself a region row, so without the
+        # label check the holder counts as its own item and the audit reports a
+        # hard scope violation for a correct page (measured 2026-12-12).
         inside = any(holder.contains(element)
-            and element.label.startswith(prefix) and element.label not in regions
+            and element.label.startswith(prefix)
+            and element.label != container and element.label not in regions
             for holder in holders for element in elements)
         if inside:
             continue
         elsewhere = [element for element in elements
-            if element.label.startswith(prefix) and element.label not in regions]
+            if element.label.startswith(prefix)
+            and element.label != container and element.label not in regions]
         same_file = [element for element in elsewhere
             if element.path == holders[0].path]
         if same_file:

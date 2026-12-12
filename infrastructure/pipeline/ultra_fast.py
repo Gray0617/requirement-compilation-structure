@@ -1180,6 +1180,17 @@ def _static_findings(files, requirements=None, limit=8):
                         compile_contract(requirements, "prose")):
                     if finding.get("severity") != "soft":
                         findings.append(finding["message"])
+                    elif finding.get("code") == "item_scope_soft":
+                        # The container and its items live in different files,
+                        # so containment cannot be proven statically. Measured
+                        # 2026-12-12 (M18g): the feed summaries were a separate
+                        # component without item regions, and the hidden suite
+                        # failed REQ-1.1. Keep it advisory for refine instead of
+                        # making it a hard gate that could reject valid layouts.
+                        findings.append(finding["message"] + " Render every item "
+                            "as its own region named '<prefix><identity>' inside "
+                            "the named container, even when the item is rendered "
+                            "by a child component.")
             if _flag("ULTRA_FAST_CONTRACT_FILE", "0"):
                 findings.extend(_contract_file_findings(files, contract))
         if _flag("ULTRA_FAST_SHARED_SESSION", "1"):
