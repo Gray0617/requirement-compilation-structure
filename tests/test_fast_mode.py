@@ -473,6 +473,11 @@ class RulesV2Gate(unittest.TestCase):
         finally:
             os.environ["ULTRA_FAST_RULES_V2"] = "1"
 
+    def test_a_password_length_message_uses_the_digit_form(self):
+        os.environ["ULTRA_FAST_RULES_V2"] = "1"
+        self.assertTrue(_rules_v2("Users ask questions and post answers."))
+        self.assertIn("at least 8 characters", ultra_fast.INSTRUCTIONS)
+
 
 class DomainChunks(unittest.TestCase):
     def tree(self, spec):

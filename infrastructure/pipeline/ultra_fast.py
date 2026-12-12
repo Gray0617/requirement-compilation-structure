@@ -316,6 +316,10 @@ feedback users read.
   render a second search control outside it. The banner's descendants are queried by
   role and name. Never hide a control with display:none to
   remove a duplicate: remove the duplicate instead.
+- Render a password-length rule as "at least 8 characters" (digit 8).
+  Acceptance suites commonly assert /(?:minimum|at least) 8 characters/i;
+  a message such as "minimum of eight characters" does not match it even
+  though it is semantically correct.
 - Use data-testid only as a supplement; the application must work through
   accessible roles and names.
 - Return complete file contents, never diffs or placeholders. Keep files under
