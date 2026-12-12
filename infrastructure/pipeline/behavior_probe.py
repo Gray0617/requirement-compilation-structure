@@ -262,7 +262,7 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     await page.waitForTimeout(600);
     const formText = (await form.innerText()).replace(/\\s+/g, ' ');
     const bannerText = await page.getByRole('banner').innerText().catch(() => '');
-    const rejected = /(?:minimum|at least)\\s+(?:8|eight)\\s+characters|too short/i
+    const rejected = /(?:minimum|at least)\\s+(?:of\\s+)?(?:8|eight)\\s*(?:\\(\\s*8\\s*\\)\\s*)?characters|too short/i
       .test(formText) && !bannerText.includes(weakEmail);
     record('weak password rejected', rejected, formText.slice(0, 140));
 

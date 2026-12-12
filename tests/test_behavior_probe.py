@@ -45,6 +45,7 @@ class BehaviorProbe(unittest.TestCase):
         self.assertIn("step.name === stage", source)
         self.assertIn("Log in control not found in the login form", source)
         self.assertIn("signed-in state not visible", source)
+        self.assertIn("(?:of\\s+)?", source)
         self.assertNotIn("}, null, 1)", source)
 
     def test_a_supplied_module_path_is_embedded(self):
