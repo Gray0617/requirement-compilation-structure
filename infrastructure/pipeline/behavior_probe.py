@@ -26,11 +26,6 @@ from infrastructure.pipeline.contract_audit import scan_elements
 
 REQUIRED = ("Ask Question", "Title", "Body", "Tags", "Post Your Question",
     "Your Answer", "Post Your Answer", "Answers", "Question post")
-# The flow itself, independent of a pack's container naming: the main pack
-# names the detail container "Question post", the Beta pack names only the
-# homepage "Question feed".
-FLOW_CORE = ("Ask Question", "Title", "Body", "Tags", "Answers")
-FLOW_CONTAINER = ("Question feed", "Question post")
 
 
 def probe_names(contract: Contract) -> set[str]:
@@ -106,25 +101,12 @@ def target_files(files: dict[str, str], steps, limit: int = 3) -> list[str]:
     return ranked[:limit]
 
 
-def probe_missing(contract: Contract) -> list[str]:
-    """Core flow names the pack does not describe (empty for main and Beta SO)."""
-    names = probe_names(contract)
-    missing = [name for name in FLOW_CORE if name not in names]
-    if not any(name in names for name in FLOW_CONTAINER):
-        missing.append("Question feed")
-    return missing
-
-
 def probe_config(contract: Contract, base_url: str, login: dict,
         display: str) -> dict:
     names = probe_names(contract)
-    missing = probe_missing(contract)
-    # The main pack names a detail container; the Beta pack names only the feed,
-    # so the detail is verified by its title instead of a required region.
-    detail = "Question post" if "Question post" in names else None
+    missing = [name for name in REQUIRED if name not in names]
     return {"base": base_url, "login": login, "display": display,
         "names": {name: name for name in REQUIRED}, "missing": missing,
-        "detail": detail,
         "tags": "node.js,http,retry",
         "title": "Probe question about safe retries",
         "body": ("Retrying an idempotent HTTP request safely means the server "
@@ -231,11 +213,9 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
     record('publish question', true);
 
     stage = 'open question';
-    const post = CONFIG.detail
-      ? page.getByRole('region', { name: CONFIG.detail, exact: true }) : null;
+    const post = page.getByRole('region', { name: CONFIG.names['Question post'], exact: true });
     const bodyText = await page.locator('body').innerText().catch(() => '');
-    const onDetail = bodyText.includes(CONFIG.title)
-      && (!post || (await post.count()) > 0);
+    const onDetail = (await post.count()) > 0 && bodyText.includes(CONFIG.title);
     if (!onDetail) {
       await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 15000 });
       await page.waitForTimeout(600);
@@ -244,12 +224,8 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
       await link.first().click();
       await page.waitForTimeout(700);
     }
-    const detailText = await page.locator('body').innerText().catch(() => '');
-    const opened = detailText.includes(CONFIG.title)
-      && (!post || (await post.count()) > 0);
-    record('open question', opened, CONFIG.detail
-      ? 'Question post regions: ' + (await post.count())
-      : 'question title visible');
+    record('open question', (await post.count()) > 0,
+      'Question post regions: ' + (await post.count()));
 
     stage = 'answer visible in Answers';
     await (await field(CONFIG.names['Your Answer'])).fill(CONFIG.answer);
@@ -263,9 +239,8 @@ const { chromium } = require(CONFIG.playwright || 'playwright');
       'Answer by ' + CONFIG.display + ' regions: ' + count);
 
     stage = 'tags clickable in question post';
-    const postRegion = CONFIG.detail
-      ? page.getByRole('region', { name: CONFIG.detail, exact: true }).first()
-      : page;
+    const postRegion = page.getByRole('region',
+      { name: CONFIG.names['Question post'], exact: true }).first();
     const missingTags = [];
     for (const raw of CONFIG.tags.split(',')) {
       const tag = raw.trim();

@@ -473,16 +473,6 @@ class RulesV2Gate(unittest.TestCase):
         finally:
             os.environ["ULTRA_FAST_RULES_V2"] = "1"
 
-    def test_the_profile_action_covers_accounts_without_a_display_name(self):
-        self.assertIn("registered email when a freshly registered account",
-            ultra_fast.INSTRUCTIONS)
-
-    def test_the_page_heading_is_rendered_once(self):
-        self.assertIn("not a second heading", ultra_fast.INSTRUCTIONS)
-
-    def test_feed_summaries_show_metadata_words(self):
-        self.assertIn('"votes", "answers" and "views"', ultra_fast.INSTRUCTIONS)
-
     def test_a_password_length_message_uses_the_digit_form(self):
         os.environ["ULTRA_FAST_RULES_V2"] = "1"
         self.assertTrue(_rules_v2("Users ask questions and post answers."))
@@ -1572,17 +1562,6 @@ class StaticFindings(unittest.TestCase):
             "<section role='region' aria-label='Answers'></section>"}
         findings = " ".join(_static_findings(files, requirements))
         self.assertIn("Answer by", findings)
-
-    def test_cross_component_items_are_advisory_for_refine(self):
-        requirements = yaml.safe_dump({"id": "ROOT", "name": "Q&A", "children": [],
-            "description": {"text": '"Question feed" is a region.'}})
-        files = {
-            "frontend/src/pages/Home.tsx":
-                "<section role='region' aria-label='Question feed'><Summary /></section>",
-            "frontend/src/components/Summary.tsx":
-                "<section role='region' aria-label={'Question ' + q.title}>{q.title}</section>"}
-        findings = " ".join(_static_findings(files, requirements))
-        self.assertIn("crosses a component boundary", findings)
 
     def test_the_contract_audit_can_be_disabled(self):
         requirements = yaml.safe_dump({"id": "ROOT", "name": "Q&A", "children": [],

@@ -11,17 +11,6 @@ from infrastructure.pipeline.behavior_probe import (REQUIRED, driver_module,
     probe_config, probe_result, probe_source, run_probe, target_files)
 from infrastructure.pipeline.contract import compile_contract
 
-BETA = """id: ROOT
-name: Q&A
-scenarios: []
-children: []
-description:
-  text: |
-    "Question feed"(role=region) displays Ask Question and question summaries.
-    "Ask Question"(role=button) opens the editor with "Title"(role=textbox), "Body"(role=textbox) and "Tags"(role=textbox), and "Post Your Question"(role=button).
-    "Answers"(role=region) lists answers in the question detail.
-"""
-
 PACK = {"id": "ROOT", "name": "Q&A", "scenarios": [],
     "description": {"text": (
         '"Ask Question"(role=button) opens the editor with "Title"(role=textbox), '
@@ -41,7 +30,6 @@ class BehaviorProbe(unittest.TestCase):
         config = probe_config(contract(), "http://localhost:4321",
             {"email": "member@example.com", "password": "Secret123!"}, "Stack User")
         self.assertEqual(config["missing"], [])
-        self.assertEqual(config["detail"], "Question post")
         for name in REQUIRED:
             self.assertIn(name, config["names"])
 
@@ -57,16 +45,8 @@ class BehaviorProbe(unittest.TestCase):
         self.assertIn("step.name === stage", source)
         self.assertIn("Log in control not found in the login form", source)
         self.assertIn("signed-in state not visible", source)
-        self.assertIn("CONFIG.detail", source)
         self.assertIn("(?:minimum|at least) 8 characters", source)
         self.assertNotIn("}, null, 1)", source)
-
-    def test_a_feed_only_pack_is_accepted(self):
-        config = probe_config(compile_contract(BETA, "prose"),
-            "http://localhost:4321",
-            {"email": "member@example.com", "password": "Secret123!"}, "Stack User")
-        self.assertEqual(config["missing"], [])
-        self.assertIsNone(config["detail"])
 
     def test_a_supplied_module_path_is_embedded(self):
         source = probe_source({**probe_config(contract(), "http://localhost:4321",

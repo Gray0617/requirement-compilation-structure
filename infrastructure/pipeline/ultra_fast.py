@@ -19,8 +19,8 @@ from infrastructure.shared.agent.budgets import ultra_fast_mode
 from infrastructure.shared.models.text import TextModel
 from infrastructure.shared.project.dependencies import install_dependencies
 from infrastructure.stages.frontend.ui.testing import FrontendChecks
-from infrastructure.pipeline.behavior_probe import (STEP_RULES, probe_config,
-    probe_missing, run_probe, target_files)
+from infrastructure.pipeline.behavior_probe import (REQUIRED, STEP_RULES,
+    probe_config, probe_names, run_probe, target_files)
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
@@ -185,11 +185,6 @@ feedback users read.
   ("Question feed" -> "Question", "Tags" -> "Tag"). This rule is for content
   summaries only; business records (orders, travelers, invoices) keep the
   "Record <identity>" rule that follows.
-- Every question summary in a feed must show its metadata as visible text
-  containing the words "votes", "answers" and "views" (for example
-  "70 votes", "42 answers", "1,024 views"). Bare numbers, or a metric exposed
-  only through aria-label/role=status, do not satisfy tests that assert the
-  summary's visible text.
 - Every business record the requirement names "Record <identity>" (orders,
   travelers, contacts, invoices, addresses, passengers, flight-status results,
   airport services) must be exactly one element with role="listitem" inside a
@@ -301,12 +296,6 @@ feedback users read.
   label such as "Book list" is an additional named region; it must not replace
   the page heading. After navigation, cancel and delete actions return to that
   page and its heading must be visible.
-- Render the page's identity heading exactly once. A detail page must not
-  expose the same accessible heading name twice (for example the question
-  title in the page heading and again in a nested component), because
-  getByRole('heading', { name }) then resolves to two elements and fails in
-  strict mode. Put additional labels for the same content in a region
-  aria-label or plain text, not a second heading.
 - A result, order or passenger table renders exactly one row per record, and
   that row's cells contain the record's identity (train number, order id, name,
   title). Never split one record across several rows, never repeat the same
@@ -316,12 +305,11 @@ feedback users read.
   supplied field exactly (email, username, password, display_name, reputation,
   verified, passport, mobile, gender, passenger_type). Never rename, merge or omit
   an account, and sign in using those exact credentials.
-- The signed-in account control in the banner/header exposes the account's
-  display_name as its accessible name when the account has one, and the
-  registered email when a freshly registered account has no display name.
-  Never show the email for an account that has a display name. If the
-  requirement states an explicit accessible name (for example
-  "My account"(role=button)), use that exact name instead.
+- The signed-in account control in the banner/header must expose the account's
+  display_name as its accessible name when the requirement does not state a name
+  for that control. Never replace that name with the email. If the requirement
+  states an explicit accessible name (for example "My account"(role=button)),
+  use that exact name instead.
 - The global searchbox belongs inside the same banner element that renders the
   logo, the account control and the main navigation. Render it as a descendant
   of that <header>/role="banner" element, never as a sibling of it, and never
@@ -1192,17 +1180,6 @@ def _static_findings(files, requirements=None, limit=8):
                         compile_contract(requirements, "prose")):
                     if finding.get("severity") != "soft":
                         findings.append(finding["message"])
-                    elif finding.get("code") == "item_scope_soft":
-                        # The container and its items live in different files,
-                        # so containment cannot be proven statically. Measured
-                        # 2026-12-12 (M18g): the feed summaries were a separate
-                        # component without item regions, and the hidden suite
-                        # failed REQ-1.1. Keep it advisory for refine instead of
-                        # making it a hard gate that could reject valid layouts.
-                        findings.append(finding["message"] + " Render every item "
-                            "as its own region named '<prefix><identity>' inside "
-                            "the named container, even when the item is rendered "
-                            "by a child component.")
             if _flag("ULTRA_FAST_CONTRACT_FILE", "0"):
                 findings.extend(_contract_file_findings(files, contract))
         if _flag("ULTRA_FAST_SHARED_SESSION", "1"):
@@ -3565,7 +3542,8 @@ def _probe_account(requirements):
 def _probe_plan(requirements):
     """(config, None) for a Q&A pack with a usable seed account, else (None, skip)."""
     contract = compile_contract(requirements, "prose")
-    missing = probe_missing(contract)
+    names = probe_names(contract)
+    missing = [name for name in REQUIRED if name not in names]
     if missing:
         return None, {"status": "SKIPPED",
             "reason": "pack does not use the Q&A flow", "missing": missing}
