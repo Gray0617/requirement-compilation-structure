@@ -258,6 +258,45 @@ def _block_entries(block, arrays):
         stack.append((name, tag, active, end, inherited))
     return entries
 
+_STATUS_ELEMENT = re.compile(
+    r"<([A-Za-z][\w.]*)([^>]*\brole\s*=\s*[\'\"]status[\'\"][^>]*)>(.*?)</\1>",
+    re.S)
+_CONVENTIONAL_SUCCESS = re.compile(
+    r"^(?:"
+    r"(?:changes|your changes)(?: have been| were)? saved(?: successfully)?"
+    r"|(?:saved|updated) successfully"
+    r"|(?:saved|updated)"
+    r"|(?:your )?profile (?:(?:has been|was) )?(?:successfully )?"
+    r"(?:saved|updated)(?: successfully)?(?: and copied to all public communities)?"
+    r"|[A-Z][A-Za-z0-9]*(?:\s+[A-Z][A-Za-z0-9]*)? (?:saved|updated)(?: successfully)?"
+    r")[.!]?$", re.I)
+
+
+def _status_wording_findings(files, requirements):
+    """Save confirmations must use conventional success wording."""
+    if not re.search(r"(?i)\b(?:success|saved|confirmation)\b", requirements or ""):
+        return []
+    findings = []
+    for path, text in files.items():
+        if not path.endswith((".tsx", ".jsx")):
+            continue
+        for match in _STATUS_ELEMENT.finditer(text):
+            inner = match.group(3)
+            inner = re.sub(r"\{[^{}]*\}", " ", inner)
+            value = re.sub(r"<[^>]+>", " ", inner)
+            value = re.sub(r"\s+", " ", value).strip()
+            if not value or not re.search(r"\b(?:saved|updated)\b", value, re.I):
+                continue
+            if _CONVENTIONAL_SUCCESS.match(value):
+                continue
+            findings.append({"code": "status_wording", "path": path,
+                "name": value[:60], "severity": "hard",
+                "message": f"{path} shows status {value!r}; use a conventional "
+                    f"success message such as \"Saved successfully\" or "
+                    f"\"<Thing> updated\" so scripted confirmation checks match"})
+    return findings
+
+
 def audit(files, requirements):
     """Return static findings for requirement-named controls and navigations."""
     findings = []
@@ -339,6 +378,8 @@ def audit(files, requirements):
                 "name": f"{info['name']}: {entry}", "severity": "hard",
                 "message": f"navigation {info['name']!r} must include entry "
                     f"{entry!r} as an interactive item inside that nav"})
+
+    findings.extend(_status_wording_findings(files, requirements))
 
     if not _MENU_WORDS.search(requirements or ""):
         for path, text in files.items():

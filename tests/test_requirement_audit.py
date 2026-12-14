@@ -111,6 +111,23 @@ class RequirementAudit(unittest.TestCase):
         self.assertEqual(regressions(before, fixed, requirements), [])
         self.assertEqual(regressions(before, before, requirements), [])
 
+    def test_unconventional_save_status_wording_is_hard(self):
+        requirements = 'The form shows a success status after saving.'
+        files = {"frontend/src/pages/EditProfile.tsx":
+            "<form onSubmit={save}></form><p role='status' aria-label='Profile update'>"
+            "Your information has been updated</p>"}
+        findings = audit(files, requirements)
+        self.assertTrue(any(f["code"] == "status_wording"
+            and f["severity"] == "hard" for f in findings))
+        conventional = {"frontend/src/pages/EditProfile.tsx":
+            "<p role='status'>Profile updated</p>"}
+        self.assertFalse(any(f["code"] == "status_wording"
+            for f in audit(conventional, requirements)))
+        saved = {"frontend/src/pages/EditProfile.tsx":
+            "<p role='status'>Saved successfully</p>"}
+        self.assertFalse(any(f["code"] == "status_wording"
+            for f in audit(saved, requirements)))
+
     def test_static_findings_gate_the_audit_behind_the_flag(self):
         files = {"frontend/src/App.tsx":
             "export const App = () => <p>Add a comment</p>;",
