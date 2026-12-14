@@ -169,11 +169,17 @@ def _is_interactive(tag, name):
     return name in {"Link", "NavLink", "Button"}
 
 
+
+def _uses_map(text, name):
+    return re.search(r"\b" + re.escape(name) + r"\b[^;\n]{0,100}\.\s*map\s*\(",
+        text) is not None
+
+
 def _scan_file(path, text, arrays):
     interactive, plain = [], []
     mapped = set()
     for name in arrays:
-        if re.search(r"\b" + re.escape(name) + r"\s*\.\s*map\s*\(", text):
+        if _uses_map(text, name):
             mapped.update(arrays[name])
     stack = []
     for start, end, tag in iter_tags(text):
@@ -190,11 +196,12 @@ def _scan_file(path, text, arrays):
                     continue
                 inner = text[children_start:start]
                 values = _jsx_text(inner)
-                if (re.search(r"\{[^{}]*\.label\b", inner)
+                if (re.search(r"\{\s*\w+\.\w+\s*\}", inner)
                         or re.search(r"\{\s*\w+\s*\}", inner)):
                     values.extend(mapped)
-                for mm in re.finditer(r"\b(\w+)\s*\.\s*map\s*\(", inner):
-                    values.extend(arrays.get(mm.group(1), []))
+                for arr in arrays:
+                    if _uses_map(inner, arr):
+                        values.extend(arrays[arr])
                 is_active = active or inherited
                 values.extend(re.findall(
                     r"""(?:aria-label|title)\s*=\s*["']([^"']+)["']""", open_tag))
@@ -219,9 +226,9 @@ def _scan_file(path, text, arrays):
 def _block_entries(block, arrays):
     """Interactive labels rendered inside one navigation block."""
     entries = set()
-    for name in arrays:
-        if re.search(r"\b" + re.escape(name) + r"\s*\.\s*map\s*\(", block):
-            entries.update(arrays[name])
+    mapped = [name for name in arrays if _uses_map(block, name)]
+    for name in mapped:
+        entries.update(arrays[name])
     stack = []
     for start, end, tag in iter_tags(block):
         match = _TAG.match(tag)
@@ -236,11 +243,9 @@ def _block_entries(block, arrays):
                 if active or inherited:
                     inner = block[children_start:start]
                     values = _jsx_text(inner)
-                    if re.search(r"\{[^{}]*\.label\b", inner):
-                        for arr in arrays:
-                            if re.search(r"\b" + re.escape(arr) + r"\s*\.\s*map\s*\(",
-                                    block):
-                                values.extend(arrays[arr])
+                    if re.search(r"\{\s*\w+\.\w+\s*\}", inner):
+                        for arr in mapped:
+                            values.extend(arrays[arr])
                     entries.update(values)
                     entries.update(re.findall(
                         r"""(?:aria-label|title)\s*=\s*["']([^"']+)["']""", open_tag))

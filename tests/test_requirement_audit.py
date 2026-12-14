@@ -60,6 +60,23 @@ class RequirementAudit(unittest.TestCase):
         self.assertFalse(any(f["code"] == "navigation_entry_missing"
             and f["name"].startswith("Activity navigation") for f in findings))
 
+    def test_mapped_arrays_through_filter_chains_and_named_fields(self):
+        requirements = ('Main navigation provides Home and Questions. '
+            'Activity navigation offers Summary and Answers.')
+        files = {"frontend/src/Banner.tsx":
+            "const nav = [{ name: 'Home', href: '/' }, { name: 'Questions', href: '/q' }];\n"
+            "export const B = () => <nav aria-label='Main navigation'>"
+            "{nav.map(item => <a href={item.href}>{item.name}</a>)}</nav>;",
+            "frontend/src/Profile.tsx":
+            "const sections = [{ key: 'summary', label: 'Summary' }, "
+            "{ key: 'answers', label: 'Answers' }];\n"
+            "export const P = () => <nav aria-label='Activity navigation'>"
+            "{sections.filter(item => item.key !== 'votes').map(item => "
+            "<a href={'/p?tab=' + item.key}>{item.label}</a>)}</nav>;"}
+        findings = audit(files, requirements)
+        self.assertFalse(any(f["code"] in {"navigation_entry_missing",
+            "navigation_missing", "action_plain_text"} for f in findings))
+
     def test_unrequested_menu_is_flagged_only_when_requirement_has_no_menu(self):
         files = {"frontend/src/App.tsx":
             "export const App = () => <div role='menu'><button>Profile</button></div>;"}
