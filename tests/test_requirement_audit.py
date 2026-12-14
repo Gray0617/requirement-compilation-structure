@@ -1,0 +1,81 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from infrastructure.pipeline.requirement_audit import (
+    audit, extract_actions, extract_navigations)
+from infrastructure.pipeline.ultra_fast import _static_findings
+
+
+class RequirementAudit(unittest.TestCase):
+    def test_actions_are_extracted_from_clicks_and_not_common_nouns(self):
+        requirements = ('A member clicks "Edit profile" and chooses Add a comment. '
+            'Selecting a book by name opens the book details.')
+        actions = extract_actions(requirements)
+        self.assertIn("Edit profile", actions)
+        self.assertIn("Add a comment", actions)
+        self.assertNotIn("book", actions)
+        self.assertNotIn("Shelf", actions)
+
+    def test_navigation_lists_union_repeated_sentences(self):
+        requirements = ('"Main navigation" provides Home, Questions, Tags, and Users. '
+            'Profile navigation offers Activity and Reputation views. '
+            'Later: Profile navigation offers Activity.')
+        navs = extract_navigations(requirements)
+        self.assertEqual(navs["main navigation"]["entries"],
+            ["Home", "Questions", "Tags", "Users"])
+        self.assertEqual(navs["profile navigation"]["entries"],
+            ["Activity", "Reputation"])
+
+    def test_plain_text_action_is_reported_as_hard(self):
+        files = {"frontend/src/components/Comments.tsx":
+            "export const Comments = () => <div><p>Add a comment</p></div>;"}
+        findings = audit(files, 'A member clicks Add a comment within the post.')
+        self.assertTrue(any(f["code"] == "action_plain_text"
+            and f["name"] == "Add a comment" for f in findings))
+
+    def test_interactive_action_is_not_reported(self):
+        files = {"frontend/src/components/Comments.tsx":
+            "export const Comments = () => <div><button>Add a comment</button></div>;"}
+        findings = audit(files, 'A member clicks Add a comment within the post.')
+        self.assertFalse(any(f["name"] == "Add a comment" for f in findings))
+
+    def test_navigation_entries_static_and_mapped_arrays(self):
+        requirements = ('Profile navigation offers Activity and Reputation. '
+            'Activity navigation offers Summary, Answers, Questions, and Votes.')
+        missing = {"frontend/src/Profile.tsx":
+            "<nav aria-label='Profile navigation'><button>Activity</button></nav>"}
+        findings = audit(missing, requirements)
+        names = {f["name"] for f in findings if f["code"] == "navigation_entry_missing"}
+        self.assertIn("Profile navigation: Reputation", names)
+        self.assertNotIn("Profile navigation: Activity", names)
+
+        resolved = {"frontend/src/Profile.tsx":
+            "const tabs = [{ label: 'Summary' }, { label: 'Answers' }, "
+            "{ label: 'Questions' }, { label: 'Votes' }];\n"
+            "export const P = () => <nav aria-label='Activity navigation'>"
+            "{tabs.map((item) => <button key={item.id}>{item.label}</button>)}"
+            "</nav>;"}
+        findings = audit(resolved, requirements)
+        self.assertFalse(any(f["code"] == "navigation_entry_missing"
+            and f["name"].startswith("Activity navigation") for f in findings))
+
+    def test_unrequested_menu_is_flagged_only_when_requirement_has_no_menu(self):
+        files = {"frontend/src/App.tsx":
+            "export const App = () => <div role='menu'><button>Profile</button></div>;"}
+        flagged = audit(files, 'Clicking the account name opens Profile.')
+        self.assertTrue(any(f["code"] == "unrequested_menu" for f in flagged))
+        allowed = audit(files, 'Clicking the account name opens a menu with Profile.')
+        self.assertFalse(any(f["code"] == "unrequested_menu" for f in allowed))
+
+    def test_static_findings_gate_the_audit_behind_the_flag(self):
+        files = {"frontend/src/App.tsx":
+            "export const App = () => <p>Add a comment</p>;",
+            "frontend/src/main.tsx": "import { App } from './App';"}
+        requirements = "Click Add a comment within the question."
+        with patch.dict(os.environ, {}, clear=True):
+            off = _static_findings(files, requirements)
+        self.assertFalse(any("Add a comment" in finding for finding in off))
+        with patch.dict(os.environ, {"ULTRA_FAST_REQUIREMENT_AUDIT": "1"}, clear=True):
+            on = _static_findings(files, requirements)
+        self.assertTrue(any("Add a comment" in finding for finding in on))

@@ -25,6 +25,7 @@ from infrastructure.pipeline.runtime_smoke import run_smoke
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
+from infrastructure.pipeline.requirement_audit import audit as requirement_audit
 from infrastructure.pipeline.contract_repair import plan_repair, verify_repair
 from infrastructure.pipeline.ui_contract import (compact_contract, contract_findings,
     extract_contract)
@@ -1200,6 +1201,10 @@ def _static_findings(files, requirements=None, limit=8):
                 # Measured 2026-12-11: v61 has 0, t2 has 4 real gaps.
                 for finding in contract_audit(files,
                         compile_contract(requirements, "prose")):
+                    if finding.get("severity") != "soft":
+                        findings.append(finding["message"])
+            if _flag("ULTRA_FAST_REQUIREMENT_AUDIT", "0"):
+                for finding in requirement_audit(files, requirements):
                     if finding.get("severity") != "soft":
                         findings.append(finding["message"])
             if _flag("ULTRA_FAST_CONTRACT_FILE", "0"):
