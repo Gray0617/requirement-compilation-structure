@@ -25,7 +25,8 @@ from infrastructure.pipeline.runtime_smoke import run_smoke
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
-from infrastructure.pipeline.requirement_audit import audit as requirement_audit
+from infrastructure.pipeline.requirement_audit import (
+    audit as requirement_audit, regressions as requirement_regressions)
 from infrastructure.pipeline.contract_repair import plan_repair, verify_repair
 from infrastructure.pipeline.ui_contract import (compact_contract, contract_findings,
     extract_contract)
@@ -3331,6 +3332,46 @@ def refine_application(model, requirements, output, arc_dir, console):
             + ", ".join(name for _, name in lost_pages))
         return {"status": "REVERTED", "reason": "page became unreachable",
             "unrendered": lost_pages}
+    requirement_guard = None
+    if _flag("ULTRA_FAST_REQUIREMENT_REFINE_GUARD", "0"):
+        regressions = requirement_regressions(existing, merged, requirements)
+        if regressions:
+            offending = sorted({finding.get("path") for finding in regressions
+                if finding.get("path") and finding.get("path") in files})
+            unowned = any(not (finding.get("path") in files)
+                for finding in regressions)
+            if offending and not unowned:
+                for path in offending:
+                    if path in existing:
+                        save_text(output / path, existing[path])
+                        merged[path] = existing[path]
+                    else:
+                        (output / path).unlink(missing_ok=True)
+                        merged.pop(path, None)
+                    files.pop(path, None)
+                rebuild = _build(output)
+                remaining = (requirement_regressions(existing, merged, requirements)
+                    if rebuild["returncode"] == 0 else [{"path": "build"}])
+                if rebuild["returncode"] == 0 and not remaining:
+                    requirement_guard = {"reverted": offending}
+                    console.show("Ultra-fast | Refine guard reverted files",
+                        "requirement construct regressions: " + ", ".join(offending))
+                else:
+                    _restore_app(output, existing, files)
+                    console.show("Ultra-fast | Refine reverted",
+                        "It introduced requirement construct regressions:\n"
+                        + "\n".join(f["message"] for f in regressions[:8]))
+                    return {"status": "REVERTED",
+                        "reason": "requirement structure regressed",
+                        "new_findings": [f["message"] for f in regressions[:8]]}
+            else:
+                _restore_app(output, existing, files)
+                console.show("Ultra-fast | Refine reverted",
+                    "It introduced requirement construct regressions:\n"
+                    + "\n".join(f["message"] for f in regressions[:8]))
+                return {"status": "REVERTED",
+                    "reason": "requirement structure regressed",
+                    "new_findings": [f["message"] for f in regressions[:8]]}
     introduced = _new_findings(before, _static_findings(merged, requirements))
     # Off by default: a single duplicate heading reverted a 12-file refine on SO
     # (32/66), and the same rule reverted another 14-file pass (16/66), while
@@ -3378,6 +3419,8 @@ def refine_application(model, requirements, output, arc_dir, console):
     session_repair = _session_repair_pass(model, output, merged, console)
     route_repair = _route_repair_pass(model, requirements, output, merged, console)
     result = {"status": "GREEN", "changed": sorted(files), "coverage": coverage}
+    if requirement_guard is not None:
+        result["requirement_guard"] = requirement_guard
     if session_repair is not None:
         result["session_repair"] = session_repair
     if route_repair is not None:

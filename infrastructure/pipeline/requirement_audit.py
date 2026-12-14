@@ -354,3 +354,23 @@ def audit(files, requirements):
                         f"the requirement never asks for a menu; use the direct "
                         f"named control instead"})
     return findings
+
+
+def hard_finding_keys(files, requirements):
+    """Hard findings keyed by code/name/path, for before/after comparison."""
+    keys = {}
+    for finding in audit(files, requirements):
+        if finding.get("severity") != "hard":
+            continue
+        code = finding.get("code")
+        key = (code, finding.get("path", "")) if code == "unrequested_menu" else \
+            (code, finding.get("name", ""), finding.get("path", ""))
+        keys[key] = finding
+    return keys
+
+
+def regressions(before_files, after_files, requirements):
+    """Hard requirement-construct findings the change newly introduced."""
+    before = hard_finding_keys(before_files, requirements)
+    after = hard_finding_keys(after_files, requirements)
+    return [finding for key, finding in after.items() if key not in before]

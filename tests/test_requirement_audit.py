@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from infrastructure.pipeline.requirement_audit import (
-    audit, extract_actions, extract_navigations)
+    audit, extract_actions, extract_navigations, regressions)
 from infrastructure.pipeline.ultra_fast import _static_findings
 
 
@@ -97,6 +97,19 @@ class RequirementAudit(unittest.TestCase):
         findings = audit({}, 'Profile navigation offers Activity and Reputation.')
         self.assertTrue(any(f["code"] == "navigation_missing"
             and f["severity"] == "hard" for f in findings))
+
+    def test_regressions_reports_only_new_hard_findings(self):
+        requirements = 'A member clicks "Edit profile" to open Profile.'
+        before = {"frontend/src/pages/Profile.tsx":
+            '<a href="/profile">Edit profile</a>'}
+        after = {"frontend/src/pages/Profile.tsx":
+            '<button>Edit profile</button><div role="menu"><button>Log out</button></div>'}
+        self.assertEqual([f["code"] for f in regressions(before, after, requirements)],
+            ["unrequested_menu"])
+        fixed = {"frontend/src/pages/Profile.tsx":
+            '<button>Edit profile</button>'}
+        self.assertEqual(regressions(before, fixed, requirements), [])
+        self.assertEqual(regressions(before, before, requirements), [])
 
     def test_static_findings_gate_the_audit_behind_the_flag(self):
         files = {"frontend/src/App.tsx":

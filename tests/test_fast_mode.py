@@ -1417,6 +1417,40 @@ class RefineGuard(unittest.TestCase):
         self.assertEqual(_new_findings(before, before), [])
 
 
+class RequirementRefineGuard(unittest.TestCase):
+    def test_refine_files_that_add_an_unrequested_menu_are_reverted(self):
+        from infrastructure.pipeline import ultra_fast as module
+        requirements = "A member clicks \"Edit profile\" to open Profile."
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            base = output / "frontend/src/App.tsx"
+            base.parent.mkdir(parents=True)
+            base.write_text('<a href="/profile">Edit profile</a>', encoding="utf-8")
+            refined = {'frontend/src/App.tsx':
+                '<button>Edit profile</button><div role="menu">Log out</div>'}
+            console = Mock()
+            console.show = Mock()
+            env = {"ULTRA_FAST_REQUIREMENT_REFINE_GUARD": "1",
+                "ULTRA_FAST_REFINE_COVERAGE": "0"}
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(module, "_request_part", return_value=refined), \
+                    patch.object(module, "_repair", return_value={"returncode": 0,
+                        "output": ""}), \
+                    patch.object(module, "_build", return_value={"returncode": 0,
+                        "output": ""}), \
+                    patch.object(module, "role_contracts_enabled", return_value=False), \
+                    patch.object(module, "_contract_enabled", return_value=False), \
+                    patch.object(module, "_contract_repair_pass", return_value=None), \
+                    patch.object(module, "_session_repair_pass", return_value=None), \
+                    patch.object(module, "_route_repair_pass", return_value=None):
+                result = module.refine_application(Mock(), requirements, output,
+                    output / ".arc", console)
+            self.assertEqual(result["status"], "GREEN")
+            self.assertEqual(result["requirement_guard"], {"reverted": ["frontend/src/App.tsx"]})
+            self.assertEqual(base.read_text(encoding="utf-8"),
+                '<a href="/profile">Edit profile</a>')
+
+
 class RefineCoverage(unittest.TestCase):
     pack = {
         "id": "ROOT", "name": "Shop", "description": {"text": "A storefront."},
