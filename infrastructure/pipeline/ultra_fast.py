@@ -545,7 +545,28 @@ def _valid_files(value, require_app=True):
         files[path] = content
     if require_app and "frontend/src/App.tsx" not in files:
         raise ValueError("files must include frontend/src/App.tsx")
-    return files
+    return _form_guard(files)
+
+
+_FORM_NOVALIDATE = re.compile(r"<form\b(?![^>]*\bnoValidate\b)", re.IGNORECASE)
+
+
+def _form_guard(files):
+    """Disable native browser validation so custom error messages can render.
+
+    Measured 2026-12-14: an app used <input type="email"> inside a form with
+    custom validation; the browser blocked submit for an invalid email, so the
+    required custom message never appeared and the script waited until timeout.
+    Marking JSX forms noValidate keeps the app's own validation in control.
+    """
+    if not _flag("ULTRA_FAST_FORM_GUARD", "0"):
+        return files
+    guarded = {}
+    for path, content in files.items():
+        if path.endswith((".tsx", ".jsx")):
+            content = _FORM_NOVALIDATE.sub("<form noValidate", content)
+        guarded[path] = content
+    return guarded
 
 
 def _write(files, output):

@@ -36,7 +36,7 @@ from infrastructure.pipeline.ultra_fast import (_audit_says_complete, _chunk_bud
     _mount_write_loops, _quoted_regions,
     _seed_accounts, _seed_gaps, _shell_rewrite, _split_group,
     _prose_pack, _strip_prose_rules, INSTRUCTIONS,
-    _static_findings, _timeout_action, _valid_files,
+    _static_findings, _timeout_action, _valid_files, _form_guard,
     role_contracts_enabled, should_ultra_fast, CONTRACT_FILE,
     _contract_module_text, _contract_usage, _behavior_check, _maybe_behavior_check,
     _probe_account)
@@ -744,6 +744,35 @@ class FastModeFlags(unittest.TestCase):
         self.assertEqual(set(files), {"frontend/src/App.tsx", "frontend/src/pages/Home.tsx"})
         with self.assertRaises(ValueError):
             _valid_files({"files": {"frontend/src/pages/Home.tsx": "x"}})
+
+
+class FormGuard(unittest.TestCase):
+    def test_forms_get_novalidate_when_enabled(self):
+        files = {"frontend/src/pages/Login.tsx":
+            "<form onSubmit={submit}><input type=\"email\" /></form>",
+            "frontend/src/pages/Profile.tsx":
+            "<form noValidate onSubmit={save}></form>",
+            "frontend/src/App.tsx": "export const App = () => null;"}
+        with patch.dict(os.environ, {"ULTRA_FAST_FORM_GUARD": "1"}, clear=True):
+            guarded = _form_guard(files)
+        self.assertEqual(guarded["frontend/src/pages/Login.tsx"],
+            "<form noValidate onSubmit={submit}><input type=\"email\" /></form>")
+        self.assertEqual(guarded["frontend/src/pages/Profile.tsx"],
+            files["frontend/src/pages/Profile.tsx"])
+        self.assertEqual(guarded["frontend/src/App.tsx"], files["frontend/src/App.tsx"])
+        self.assertEqual(files["frontend/src/pages/Login.tsx"],
+            "<form onSubmit={submit}><input type=\"email\" /></form>")
+
+    def test_forms_are_unchanged_when_disabled(self):
+        files = {"frontend/src/pages/Login.tsx": "<form onSubmit={submit}></form>"}
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_form_guard(files), files)
+
+    def test_valid_files_applies_the_guard(self):
+        payload = {"files": {"frontend/src/App.tsx": "<form></form>"}}
+        with patch.dict(os.environ, {"ULTRA_FAST_FORM_GUARD": "1"}, clear=True):
+            files = _valid_files(payload)
+        self.assertEqual(files["frontend/src/App.tsx"], "<form noValidate></form>")
 
 
 class FastAgentTurnLimit(unittest.TestCase):
