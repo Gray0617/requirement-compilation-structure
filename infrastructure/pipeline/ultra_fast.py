@@ -2034,7 +2034,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
     # itself changed on the way - splits, retries, rewrites - next to the score.
     stability = {"planned_groups": initial_total, "parts": 0, "timeouts": 0,
         "retries": 0, "splits": 0, "shell_rewrites": 0, "page_guard_splits": 0,
-        "first_part_files": None}
+        "build_retries": 0, "first_part_files": None}
     while queue:
         if attempts >= max_attempts:
             skipped = [list(group) for group in queue]
@@ -2215,26 +2215,26 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
                 console.show(f"Ultra-fast | Part {part}/{total} skipped after "
                     "duplicating a destination", "A single leaf cannot split.")
             continue
-        _write(files, output)
-        all_files.update(files)
-        if branch_files:
-            for path in files:
-                owners.setdefault(path, set()).update(group_branch)
-        if part == 1:
-            stability["first_part_files"] = len(files)
-        failures = 0
-        completed.append(leaf_ids)
-        # Carry source-visible defects into the next part instead of paying for a
-        # repair call or discovering them only when the hidden suite runs.
-        known_issues = _static_findings(all_files, requirements)
-        if known_issues:
-            console.show(f"Ultra-fast | Part {part}/{total} static findings",
-                "\n".join(known_issues))
-        console.show(f"Ultra-fast | Generated {len(files)} files in part {part}/{total}",
-            "\n".join(sorted(files)))
-        build = _repair(model, output, arc_dir, all_files, part_yaml, part, total, console)
-        if build["returncode"]:
+        before_files = dict(all_files)
+        before_owners = {path: set(values) for path, values in owners.items()}
+        files, build, retried, refused, known_issues = _deliver_part(model, prompt, payload, files,
+            all_files, owners, output, arc_dir, requirements, part_yaml, part, total,
+            console, branch_files, group_branch, before_files, before_owners,
+            can_retry=attempts < max_attempts)
+        if retried:
+            attempts += 1
+            stability["build_retries"] += 1
+        if not build["returncode"]:
+            if part == 1:
+                stability["first_part_files"] = len(files)
+            failures = 0
+            completed.append(leaf_ids)
+        else:
+            _restore_part(output, all_files, owners, before_files, before_owners)
             failed.append(leaf_ids)
+            if refused:
+                console.show(f"Ultra-fast | Part {part}/{total} retry rejected",
+                    refused)
         save_json(arc_dir / "ultra_fast.json", {"status": "PARTIAL" if failed else "RUNNING",
             "mode": "chunked", "parts": completed, "failed_parts": failed,
             "skipped_parts": skipped, "part": part, "total": total,
@@ -2256,6 +2256,7 @@ def _compile_chunked(model, root, tree, nodes, requirements, output, arc_dir, co
         f"planned {stability['planned_groups']} groups, {stability['parts']} parts, "
         f"timeouts {stability['timeouts']}, retries {stability['retries']}, "
         f"splits {stability['splits']}, rewrites {stability['shell_rewrites']}, "
+        f"build_retries {stability['build_retries']}, "
         f"first part {stability['first_part_files']} files")
     report = _chunk_report(completed, failed, skipped, total, aborted, all_files,
         stability, requirements)
@@ -2872,6 +2873,84 @@ def _coverage_retreat(tokens, before, after):
         if token not in before_text and token in after_text)
     threshold = max(5, len(tokens) // 100 + 1)
     return lost, gained, len(lost) >= threshold and len(lost) > len(gained)
+
+
+def _restore_part(output, all_files, owners, before_files, before_owners):
+    """Undo one chunk attempt: delete files it added and restore changed ones."""
+    for path in list(all_files):
+        if path not in before_files:
+            (output / path).unlink(missing_ok=True)
+    for path, content in before_files.items():
+        if all_files.get(path) != content:
+            save_text(output / path, content)
+    all_files.clear()
+    all_files.update(before_files)
+    owners.clear()
+    owners.update(before_owners)
+
+
+def _deliver_part(model, prompt, payload, files, all_files, owners, output, arc_dir,
+        requirements, part_yaml, part, total, console, branch_files, group_branch,
+        before_files, before_owners, can_retry):
+    """Write and build one part; re-request it once when the build still fails.
+
+    Measured 2026-12-12 (M18e, M18k): a part whose first response did not
+    compile after one repair call was marked failed and its broken files stayed
+    in the application, forcing later parts to patch around them. The retry
+    restores the pre-part state, sends the build error back to the model, and
+    returns the second build result. The caller restores the snapshot when the
+    final build still fails, so a failed part leaves no trace.
+
+    Returns (files, build, retried, refused, known_issues).
+    """
+    retried, refused = False, ""
+    build = {"returncode": 1, "output": ""}
+    known_issues = []
+    for attempt in (1, 2):
+        if attempt == 2:
+            if not can_retry:
+                break
+            retried = True
+            _restore_part(output, all_files, owners, before_files, before_owners)
+            payload["correction"] = {"error": (
+                "This part produced an application that failed to build: "
+                + build["output"][-3000:]
+                + "\nReturn the complete corrected contents of the files for "
+                "this part; preserve every other file and existing feature.")}
+            try:
+                files = _request_part(model, prompt, payload,
+                    require_app=not all_files, reasoning=_part_reasoning(part))
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+                refused = f"retry request failed: {str(error)[:400]}"
+                break
+            if _shell_rewrite(files, bool(all_files)):
+                refused = "the retry rewrote the application shell"
+                break
+            files, split_page = _page_guard(model, prompt, payload, files, all_files,
+                part, total, _part_reasoning(part), console)
+            if split_page:
+                refused = "the retry duplicated a destination"
+                break
+        _write(files, output)
+        all_files.update(files)
+        if branch_files:
+            for path in files:
+                owners.setdefault(path, set()).update(group_branch)
+        # Carry source-visible defects into the next part instead of paying for a
+        # repair call or discovering them only when the hidden suite runs.
+        known_issues = _static_findings(all_files, requirements)
+        if known_issues:
+            console.show(f"Ultra-fast | Part {part}/{total} static findings",
+                "\n".join(known_issues))
+        console.show(f"Ultra-fast | Generated {len(files)} files in part {part}/{total}",
+            "\n".join(sorted(files)))
+        build = _repair(model, output, arc_dir, all_files, part_yaml, part, total, console)
+        if not build["returncode"]:
+            return files, build, retried, "", known_issues
+        if attempt == 1:
+            console.show(f"Ultra-fast | Part {part}/{total} build failed after repair; "
+                "re-requesting the part once", build["output"][-1200:])
+    return files, build, retried, refused, known_issues
 
 
 def _restore_app(output, existing, files):

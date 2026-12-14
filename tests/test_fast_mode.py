@@ -2150,6 +2150,76 @@ class BehaviorRepair(unittest.TestCase):
         self.assertEqual(report["behavior_repair"]["status"], "IMPROVED")
 
 
+class PartBuildRetry(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.before = {"frontend/src/App.tsx": "old"}
+        (self.root / "frontend/src").mkdir(parents=True)
+        (self.root / "frontend/src/App.tsx").write_text("old", encoding="utf-8")
+        self.owners = {"frontend/src/App.tsx": {"root"}}
+
+    def deliver(self, all_files, files, can_retry=True):
+        return ultra_fast._deliver_part(Mock(), "prompt", {}, files, all_files,
+            self.owners, self.root, self.root, "req", "part", 1, 1, Mock(), True,
+            ["root"], self.before, {"frontend/src/App.tsx": {"root"}},
+            can_retry=can_retry)
+
+    def test_a_failed_build_reissues_the_part_once(self):
+        files = {"frontend/src/App.tsx": "broken", "frontend/src/New.tsx": "new"}
+        fixed = {"frontend/src/App.tsx": "fixed",
+            "frontend/src/pages/Question.tsx": "page"}
+        all_files = dict(self.before)
+        builds = [{"returncode": 1, "output": "error TS2322: type"},
+            {"returncode": 0, "output": ""}]
+        with patch.object(ultra_fast, "_request_part", return_value=fixed) as request, \
+                patch.object(ultra_fast, "_repair", side_effect=builds), \
+                patch.object(ultra_fast, "_static_findings", return_value=[]):
+            result, build, retried, refused, findings = self.deliver(all_files, files)
+        self.assertTrue(retried)
+        self.assertEqual(build["returncode"], 0)
+        self.assertEqual(result, fixed)
+        self.assertEqual(all_files, fixed)
+        self.assertFalse((self.root / "frontend/src/New.tsx").exists())
+        self.assertIn("error TS2322", request.call_args[0][2]["correction"]["error"])
+
+    def test_the_retry_sees_the_pre_part_state(self):
+        seen = {}
+        def request(*args, **kwargs):
+            seen.update(all_files)
+            return {"frontend/src/App.tsx": "still broken"}
+        all_files = dict(self.before)
+        builds = [{"returncode": 1, "output": "err"}, {"returncode": 1, "output": "err"}]
+        with patch.object(ultra_fast, "_request_part", side_effect=request), \
+                patch.object(ultra_fast, "_repair", side_effect=builds), \
+                patch.object(ultra_fast, "_static_findings", return_value=[]):
+            result, build, retried, refused, findings = self.deliver(all_files,
+                {"frontend/src/App.tsx": "broken", "frontend/src/New.tsx": "new"})
+        self.assertTrue(retried)
+        self.assertEqual(build["returncode"], 1)
+        self.assertEqual(seen, self.before)
+        # The caller restores the snapshot after a failed retry.
+        ultra_fast._restore_part(self.root, all_files, self.owners, self.before,
+            {"frontend/src/App.tsx": {"root"}})
+        self.assertEqual(all_files, self.before)
+        self.assertEqual((self.root / "frontend/src/App.tsx").read_text(
+            encoding="utf-8"), "old")
+        self.assertFalse((self.root / "frontend/src/New.tsx").exists())
+
+    def test_no_retry_when_the_attempt_budget_is_gone(self):
+        all_files = dict(self.before)
+        with patch.object(ultra_fast, "_request_part") as request, \
+                patch.object(ultra_fast, "_repair", return_value={
+                    "returncode": 1, "output": "err"}), \
+                patch.object(ultra_fast, "_static_findings", return_value=[]):
+            result, build, retried, refused, findings = self.deliver(all_files,
+                {"frontend/src/App.tsx": "broken"}, can_retry=False)
+        self.assertFalse(retried)
+        self.assertEqual(build["returncode"], 1)
+        request.assert_not_called()
+
+
 class ExperimentToggles(unittest.TestCase):
     def test_rules_v2_can_be_switched_off(self):
         with patch.dict(os.environ, {"ULTRA_FAST_RULES_V2": "0"}):
