@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 export function createApp(connection?: Database.Database) {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "10mb" }));
   app.get("/api/health", (_request, response) => response.json({ status: "ok" }));
   if (connection) registerApis(app, connection);
   // Later backend passes add business routes before this API fallback.

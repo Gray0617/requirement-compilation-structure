@@ -775,6 +775,15 @@ class FormGuard(unittest.TestCase):
         self.assertEqual(files["frontend/src/App.tsx"], "<form noValidate></form>")
 
 
+class TemplateJsonLimit(unittest.TestCase):
+    def test_shared_state_bodies_are_not_capped_at_the_express_default(self):
+        # Default express.json() limit is 100kb; suites that accumulate many
+        # records into one shared state PUT get HTTP 413 and lose later saves.
+        template = (Path(__file__).resolve().parents[1] /
+            "infrastructure/shared/project/templates/backend/src/app.ts").read_text(encoding="utf-8")
+        self.assertIn('express.json({ limit: "10mb" })', template)
+
+
 class FastAgentTurnLimit(unittest.TestCase):
     def test_edit_rounds_are_clamped(self):
         temporary = TemporaryDirectory()
