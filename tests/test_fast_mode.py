@@ -2220,6 +2220,48 @@ class PartBuildRetry(unittest.TestCase):
         request.assert_not_called()
 
 
+class RuntimeSmokeReport(unittest.TestCase):
+    def test_the_smoke_is_on_by_default(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(ultra_fast, "run_smoke", return_value={
+                    "status": "PASS", "http": 200, "errors": []}):
+            report = ultra_fast._maybe_runtime_smoke("", Path("x"),
+                Path(directory.name), Mock(), {"status": "GREEN"})
+        self.assertEqual(report["runtime_smoke"]["status"], "PASS")
+
+    def test_the_smoke_can_be_switched_off(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.dict(os.environ, {"ULTRA_FAST_RUNTIME_SMOKE": "0"}), \
+                patch.object(ultra_fast, "run_smoke") as smoke:
+            report = ultra_fast._maybe_runtime_smoke("", Path("x"),
+                Path(directory.name), Mock(), {"status": "GREEN"})
+        self.assertNotIn("runtime_smoke", report)
+        smoke.assert_not_called()
+
+    def test_an_incomplete_generation_is_skipped(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(ultra_fast, "run_smoke") as smoke:
+            report = ultra_fast._maybe_runtime_smoke("", Path("x"),
+                Path(directory.name), Mock(), {"status": "FAILED"})
+        self.assertEqual(report["runtime_smoke"]["status"], "SKIPPED")
+        smoke.assert_not_called()
+
+    def test_a_smoke_exception_is_skipped_not_raised(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(ultra_fast, "run_smoke",
+                    side_effect=RuntimeError("boom")):
+            report = ultra_fast._maybe_runtime_smoke("", Path("x"),
+                Path(directory.name), Mock(), {"status": "GREEN"})
+        self.assertEqual(report["runtime_smoke"]["status"], "SKIPPED")
+
+
 class ExperimentToggles(unittest.TestCase):
     def test_rules_v2_can_be_switched_off(self):
         with patch.dict(os.environ, {"ULTRA_FAST_RULES_V2": "0"}):

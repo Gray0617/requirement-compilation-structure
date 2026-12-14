@@ -347,14 +347,14 @@ def _stop(process) -> None:
         process.wait(timeout=5)
 
 
-def run_probe(output: Path, config: dict, module: str | None = None,
+def run_script(output: Path, build_source, module: str | None = None,
         timeout: int = 180) -> dict:
-    """Serve the built application on a free port and run the probe against it.
+    """Serve the built application on a free port and run a rendered Node script.
 
-    The probe writes to a throwaway SQLite database, so it never touches the
-    application's own state, and the built files are used as-is. Every
-    precondition failure is a SKIPPED result: this is a diagnostic, never a
-    gate on the generated application.
+    build_source(base_url, module_path) returns the script text. The script runs
+    against a throwaway SQLite database, so it never touches the application's
+    own state, and the built files are used as-is. Every precondition failure is
+    a SKIPPED result: these are diagnostics, never a gate on the generation.
     """
     output = output.resolve()
     if not (output / "backend/dist/server.js").is_file() \
@@ -367,12 +367,12 @@ def run_probe(output: Path, config: dict, module: str | None = None,
     if not node:
         return {"status": "SKIPPED", "reason": "node is not installed"}
     port = _free_port()
-    with tempfile.TemporaryDirectory(prefix="behavior-probe-") as directory:
+    base = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory(prefix="runtime-script-") as directory:
         root = Path(directory)
         log = root / "server.log"
-        script = root / "behavior_probe.cjs"
-        script.write_text(probe_source({**config, "playwright": module,
-            "base": f"http://127.0.0.1:{port}"}), encoding="utf-8")
+        script = root / "runtime_check.cjs"
+        script.write_text(build_source(base, module), encoding="utf-8")
         environment = {**os.environ, "PORT": str(port),
             "DATABASE_URL": str(root / "probe.db")}
         stream = log.open("w", encoding="utf-8")
@@ -390,15 +390,23 @@ def run_probe(output: Path, config: dict, module: str | None = None,
                     env=environment, capture_output=True, text=True,
                     timeout=timeout)
             except subprocess.TimeoutExpired:
-                return {"status": "FAIL", "reason": "probe timed out"}
+                return {"status": "FAIL", "reason": "script timed out"}
             result = probe_result(completed.stdout)
             if result is None:
-                return {"status": "FAIL", "reason": "probe produced no result",
+                return {"status": "FAIL", "reason": "script produced no result",
                     "output": (completed.stdout + completed.stderr)[-1200:]}
             return result
         finally:
             _stop(server)
             stream.close()
+
+
+def run_probe(output: Path, config: dict, module: str | None = None,
+        timeout: int = 180) -> dict:
+    """Serve the built application on a free port and run the behaviour probe."""
+    return run_script(output,
+        lambda base, path: probe_source({**config, "playwright": path, "base": base}),
+        module=module, timeout=timeout)
 
 
 def write_probe(contract: Contract, output: Path, base_url: str, login: dict,

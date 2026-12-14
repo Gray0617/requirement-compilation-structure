@@ -21,6 +21,7 @@ from infrastructure.shared.project.dependencies import install_dependencies
 from infrastructure.stages.frontend.ui.testing import FrontendChecks
 from infrastructure.pipeline.behavior_probe import (REQUIRED, STEP_RULES,
     probe_config, probe_names, run_probe, target_files)
+from infrastructure.pipeline.runtime_smoke import run_smoke
 from infrastructure.pipeline.contract import (compile_contract, contract_keys,
     contract_module, contract_names, is_item_instance)
 from infrastructure.pipeline.contract_audit import audit as contract_audit
@@ -3739,6 +3740,31 @@ def _behavior_repair_pass(model, requirements, output, console, before):
         "probe": after}
 
 
+def _maybe_runtime_smoke(requirements, output, arc_dir, console, report):
+    """Run the task-agnostic page-load smoke check and record it (R2)."""
+    if not _flag("ULTRA_FAST_RUNTIME_SMOKE", "1"):
+        return report
+    if report.get("status") not in {"GREEN", "PARTIAL"}:
+        report["runtime_smoke"] = {"status": "SKIPPED",
+            "reason": "generation did not complete"}
+        save_json(arc_dir / "ultra_fast.json", report)
+        return report
+    try:
+        result = run_smoke(output)
+    except Exception as error:  # a diagnostic must never fail the generation
+        result = {"status": "SKIPPED", "reason": str(error)[:500]}
+    report["runtime_smoke"] = result
+    if result.get("status") == "PASS":
+        console.show("Ultra-fast | Runtime smoke",
+            "PASS: the home page renders without page errors")
+    elif result.get("status") == "FAIL":
+        detail = (result.get("error") or result.get("reason")
+            or "; ".join(result.get("errors") or []))
+        console.show("Ultra-fast | Runtime smoke", "FAIL: " + str(detail))
+    save_json(arc_dir / "ultra_fast.json", report)
+    return report
+
+
 def _maybe_behavior_check(model, requirements, output, arc_dir, console, report):
     """Attach the post-generation behaviour result to the run report.
 
@@ -3831,6 +3857,8 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
                 len(tree.leaves))
             report = _maybe_seed_repair(model, requirements, output, arc_dir,
                 console, report, accounts)
+            report = _maybe_runtime_smoke(requirements, output, arc_dir, console,
+                report)
             return _maybe_behavior_check(model, requirements, output, arc_dir,
                 console, report)
         console.show("Ultra-fast | Switching to 4-leaf continuation groups",
@@ -3850,6 +3878,7 @@ def compile_ultra_fast(input_dir: Path, arc_dir: Path, output_dir: Path, pause: 
         len(tree.leaves))
     report = _maybe_seed_repair(model, requirements, output, arc_dir, console,
         report, accounts)
+    report = _maybe_runtime_smoke(requirements, output, arc_dir, console, report)
     return _maybe_behavior_check(model, requirements, output, arc_dir, console,
         report)
 
