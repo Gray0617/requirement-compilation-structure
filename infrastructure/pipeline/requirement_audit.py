@@ -11,7 +11,7 @@ import re
 from infrastructure.pipeline.contract_audit import iter_tags
 
 _QUOTED_ACTION = re.compile(
-    r"""(?i)\b(?:click|clicks|clicking|choose|chooses|choosing|select|selects|selecting|activate|submit|submits|press|presses)\s+(?:the\s+|a\s+|an\s+)?["“]([^"”\n]{2,70})["”]""")
+    r"""(?i)\b(?:click|clicks|clicking|choose|chooses|select|selects|activate|submit|submits|press|presses)\s+(?:the\s+|a\s+|an\s+)?["“]([^"”\n]{2,70})["”]""")
 _UNQUOTED_ACTION = re.compile(
     r"""\b(?:[Cc]lick|[Cc]licks|[Cc]licking|[Cc]hoose|[Cc]hooses|[Cc]hoosing|[Ss]elect|[Ss]elects|[Ss]electing)\s+(?:the\s+|a\s+|an\s+)?([A-Z][A-Za-z0-9]*(?:\s+[A-Za-z][A-Za-z0-9-]*){0,5})""")
 _ROLE_ACTION = re.compile(
@@ -40,17 +40,21 @@ def _clean_action(value):
 
 
 def _action_candidates(requirements):
-    """(label, confident) pairs; quoted/role-named labels are confident."""
+    """label -> confidence (2 quoted after a verb, 1 role annotation, 0 unquoted).
+
+    Only level 2 labels are treated as missing controls: role annotations and
+    unquoted prose also name record instances, template text and examples.
+    """
     found = {}
     pairs = []
-    for confident, pattern in ((True, _QUOTED_ACTION), (False, _UNQUOTED_ACTION),
-            (True, _ROLE_ACTION)):
+    for level, pattern in ((2, _QUOTED_ACTION), (0, _UNQUOTED_ACTION),
+            (2, _ROLE_ACTION)):
         for match in pattern.finditer(requirements or ""):
-            pairs.append((match.group(1), confident))
+            pairs.append((match.group(1), level))
     for match in _ROLE_ANNOTATION.finditer(requirements or ""):
         if match.group(2).lower() in _ACTION_ROLES:
-            pairs.append((match.group(1), True))
-    for raw, confident in pairs:
+            pairs.append((match.group(1), 1))
+    for raw, level in pairs:
         value = _clean_action(raw)
         if not (2 <= len(value) <= 60) or "\n" in value:
             continue
@@ -58,7 +62,9 @@ def _action_candidates(requirements):
             continue
         if re.fullmatch(r"[a-z0-9._-]+", value):
             continue
-        found[value] = found.get(value, False) or confident
+        if re.search(r"\d", value) or "?" in value or "@" in value:
+            continue
+        found[value] = max(found.get(value, 0), level)
     return found
 
 
@@ -278,8 +284,9 @@ def audit(files, requirements):
                     f"<{tag}> text in {path}; render it as a real button/link "
                     f"with that accessible name"})
         elif candidates.get(action):
+            severity = "hard" if candidates[action] >= 2 else "soft"
             findings.append({"code": "action_missing", "path": "",
-                "name": action, "severity": "soft",
+                "name": action, "severity": severity,
                 "message": f"required action {action!r} is not found as an "
                     f"interactive control; render a button/link with that exact "
                     f"accessible name"})
@@ -314,7 +321,7 @@ def audit(files, requirements):
                 blocks.append((path, block))
         if not blocks:
             findings.append({"code": "navigation_missing", "path": "",
-                "name": info["name"], "severity": "soft",
+                "name": info["name"], "severity": "hard",
                 "message": f"required navigation {info['name']!r} is not rendered "
                     f"as a nav with that aria-label"})
             continue

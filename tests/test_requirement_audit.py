@@ -68,6 +68,19 @@ class RequirementAudit(unittest.TestCase):
         allowed = audit(files, 'Clicking the account name opens a menu with Profile.')
         self.assertFalse(any(f["code"] == "unrequested_menu" for f in allowed))
 
+    def test_missing_quoted_action_is_hard_but_role_example_is_soft(self):
+        findings = audit({}, 'A member clicks "Edit profile". '
+            'Example "SO Python Unanswered Recent"(role=button).')
+        by_name = {f["name"]: f for f in findings}
+        self.assertEqual(by_name["Edit profile"]["code"], "action_missing")
+        self.assertEqual(by_name["Edit profile"]["severity"], "hard")
+        self.assertEqual(by_name["SO Python Unanswered Recent"]["severity"], "soft")
+
+    def test_missing_named_navigation_is_hard(self):
+        findings = audit({}, 'Profile navigation offers Activity and Reputation.')
+        self.assertTrue(any(f["code"] == "navigation_missing"
+            and f["severity"] == "hard" for f in findings))
+
     def test_static_findings_gate_the_audit_behind_the_flag(self):
         files = {"frontend/src/App.tsx":
             "export const App = () => <p>Add a comment</p>;",
