@@ -1451,6 +1451,48 @@ class RequirementRefineGuard(unittest.TestCase):
                 '<a href="/profile">Edit profile</a>')
 
 
+class RefineTimeoutRetry(unittest.TestCase):
+    def _run(self, env, request):
+        from infrastructure.pipeline import ultra_fast as module
+        requirements = "A member clicks \"Edit profile\" to open Profile."
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            base = output / "frontend/src/App.tsx"
+            base.parent.mkdir(parents=True)
+            base.write_text('<a href="/profile">Edit profile</a>', encoding="utf-8")
+            console = Mock()
+            console.show = Mock()
+            request = Mock(side_effect=request)
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(module, "_request_part", request), \
+                    patch.object(module, "_repair", return_value={"returncode": 0,
+                        "output": ""}), \
+                    patch.object(module, "_build", return_value={"returncode": 0,
+                        "output": ""}), \
+                    patch.object(module, "role_contracts_enabled", return_value=False), \
+                    patch.object(module, "_contract_enabled", return_value=False), \
+                    patch.object(module, "_contract_repair_pass", return_value=None), \
+                    patch.object(module, "_session_repair_pass", return_value=None), \
+                    patch.object(module, "_route_repair_pass", return_value=None):
+                result = module.refine_application(Mock(), requirements, output,
+                    output / ".arc", console)
+            return result, request.call_count
+
+    def test_timeout_is_retried_once_when_enabled(self):
+        timeout = RuntimeError("provider unavailable after 1 attempts: Request timed out.")
+        refined = {'frontend/src/App.tsx': '<a href="/profile">Edit profile</a>'}
+        result, calls = self._run({"ULTRA_FAST_REFINE_TIMEOUT_RETRY": "1",
+            "ULTRA_FAST_REFINE_COVERAGE": "0"}, [timeout, refined])
+        self.assertEqual(result["status"], "GREEN")
+        self.assertEqual(calls, 2)
+
+    def test_timeout_skips_without_the_flag(self):
+        timeout = RuntimeError("provider unavailable after 1 attempts: Request timed out.")
+        result, calls = self._run({"ULTRA_FAST_REFINE_COVERAGE": "0"}, [timeout])
+        self.assertEqual(result["status"], "SKIPPED")
+        self.assertEqual(calls, 1)
+
+
 class RefineCoverage(unittest.TestCase):
     pack = {
         "id": "ROOT", "name": "Shop", "description": {"text": "A storefront."},

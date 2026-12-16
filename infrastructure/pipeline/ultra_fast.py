@@ -3273,17 +3273,26 @@ def refine_application(model, requirements, output, arc_dir, console):
     previous_timeout = os.environ.get("FAST_MODEL_TIMEOUT_SECONDS")
     os.environ["FAST_MODEL_TIMEOUT_SECONDS"] = str(
         max(int(previous_timeout or 0), 600))
+    refine_prompt = (_refine_prompt(contracts, _shared_state(requirements),
+        _formula_pack(requirements), _rules_v2(requirements),
+        _competition_pack(requirements), _competition_pack(requirements),
+        prose=_prose_pack(requirements)) + _contract_prompt(contract))
+    attempts = 2 if _flag("ULTRA_FAST_REFINE_TIMEOUT_RETRY", "0") else 1
+    files = None
     try:
-        files = _request_part(model,
-            _refine_prompt(contracts, _shared_state(requirements),
-                _formula_pack(requirements), _rules_v2(requirements),
-                _competition_pack(requirements), _competition_pack(requirements),
-                prose=_prose_pack(requirements))
-            + _contract_prompt(contract),
-            payload, require_app=False)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
-        console.show("Ultra-fast | Refine unavailable; keeping base app", str(error)[:1000])
-        return {"status": "SKIPPED", "error": str(error)[:1000]}
+        for attempt in range(attempts):
+            try:
+                files = _request_part(model, refine_prompt, payload,
+                    require_app=False)
+                break
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+                if (attempt + 1 < attempts and _timeout_error(error)):
+                    console.show("Ultra-fast | Refine timed out; retrying once",
+                        str(error)[:400])
+                    continue
+                console.show("Ultra-fast | Refine unavailable; keeping base app",
+                    str(error)[:1000])
+                return {"status": "SKIPPED", "error": str(error)[:1000]}
     finally:
         if previous_timeout is None:
             os.environ.pop("FAST_MODEL_TIMEOUT_SECONDS", None)
